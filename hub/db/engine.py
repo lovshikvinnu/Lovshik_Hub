@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.engine.url import make_url
+from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, OperationalError, SQLAlchemyError
 
 from hub.db.exceptions import DatabaseInitializationError
@@ -21,7 +21,7 @@ _DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 _SQLITE_BUSY_LOCKED_BASE_CODES = frozenset({5, 6})  # SQLITE_BUSY=5, SQLITE_LOCKED=6
 
 
-def resolve_sqlite_db_path(database_url: str, *, repo_root: Path | None = None) -> Path:
+def resolve_sqlite_db_path(database_url: str | URL, *, repo_root: Path | None = None) -> Path:
     """Resolve and validate a SQLite database URL against the repository root.
 
     - Relative SQLite paths resolve relative to ``repo_root`` (not process CWD).
@@ -29,13 +29,19 @@ def resolve_sqlite_db_path(database_url: str, *, repo_root: Path | None = None) 
     - Missing parent directories fail fast (never created automatically).
     - Empty, ``:memory:``, NUL-containing, directory, or non-SQLite URLs fail fast.
     """
-    if not isinstance(database_url, str) or not database_url.strip() or "\x00" in database_url:
+    if isinstance(database_url, URL):
+        url = database_url
+        if url.database is not None and "\x00" in url.database:
+            raise DatabaseInitializationError("Invalid SQLite database path.")
+    elif isinstance(database_url, str):
+        if not database_url.strip() or "\x00" in database_url:
+            raise DatabaseInitializationError("Invalid SQLite database URL.")
+        try:
+            url = make_url(database_url.strip())
+        except (ArgumentError, ValueError) as exc:
+            raise DatabaseInitializationError("Invalid SQLite database URL.") from exc
+    else:
         raise DatabaseInitializationError("Invalid SQLite database URL.")
-
-    try:
-        url = make_url(database_url.strip())
-    except (ArgumentError, ValueError) as exc:
-        raise DatabaseInitializationError("Invalid SQLite database URL.") from exc
 
     if url.drivername != "sqlite":
         raise DatabaseInitializationError("Unsupported database scheme; only SQLite is supported.")
@@ -53,6 +59,10 @@ def resolve_sqlite_db_path(database_url: str, *, repo_root: Path | None = None) 
     cleaned = raw_db.strip()
     if cleaned == ":memory:" or cleaned.startswith("file::memory:"):
         raise DatabaseInitializationError("In-memory SQLite databases are not supported.")
+
+    raw_segments = cleaned.replace("\\", "/").split("/")
+    if raw_segments[-1] in ("", ".", ".."):
+        raise DatabaseInitializationError("SQLite database path must reference a file, not a directory.")
 
     raw_path = Path(cleaned)
     if raw_path.name in ("", ".", ".."):
@@ -90,14 +100,14 @@ def _configure_sqlite_connection(dbapi_connection: Any, connection_record: Any) 
         cursor.close()
 
 
-def create_db_engine(database_url: str, *, repo_root: Path | None = None) -> Engine:
+def create_db_engine(database_url: str | URL, *, repo_root: Path | None = None) -> Engine:
     """Create a SQLAlchemy Engine for SQLite with per-connection PRAGMA hooks.
 
     Does not switch journal_mode=WAL; call ``ensure_wal_mode(engine)`` once at startup
     or migration initialization.
     """
     canonical_path = resolve_sqlite_db_path(database_url, repo_root=repo_root)
-    canonical_url = f"sqlite:///{canonical_path}"
+    canonical_url = URL.create(drivername="sqlite", database=str(canonical_path))
 
     try:
         engine = create_engine(canonical_url, future=True)

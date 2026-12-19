@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine.url import URL
 from sqlalchemy.exc import OperationalError
 
 from hub.db.engine import (
@@ -86,6 +87,58 @@ def test_invalid_paths_and_unsupported_urls_rejected(tmp_path: Path) -> None:
     for bad_url in invalid_urls:
         with pytest.raises(DatabaseInitializationError):
             resolve_sqlite_db_path(bad_url, repo_root=tmp_path)
+
+
+def test_nonexistent_directory_like_targets_rejected(tmp_path: Path) -> None:
+    (tmp_path / "data").mkdir()
+
+    for suffix in ("nonexistent/", "nonexistent/.", "nonexistent/.."):
+        # Relative directory-like targets
+        with pytest.raises(DatabaseInitializationError, match="not a directory"):
+            resolve_sqlite_db_path(f"sqlite:///data/{suffix}", repo_root=tmp_path)
+
+        # Absolute directory-like targets
+        with pytest.raises(DatabaseInitializationError, match="not a directory"):
+            resolve_sqlite_db_path(f"sqlite:///{tmp_path}/data/{suffix}")
+
+    assert list((tmp_path / "data").iterdir()) == []
+
+
+def test_special_characters_in_filename_create_intended_file(tmp_path: Path) -> None:
+    db_dir = tmp_path / "special_chars"
+    db_dir.mkdir()
+    intended_name = "hub?q=1#frag%20.db"
+    intended_file = Path(os.path.realpath(db_dir)) / intended_name
+
+    # Structured URL object and its escaped string representation both resolve to the exact file
+    structured_url = URL.create(drivername="sqlite", database=str(intended_file))
+    assert resolve_sqlite_db_path(structured_url) == intended_file
+    assert resolve_sqlite_db_path(str(structured_url)) == intended_file
+
+    engine = create_db_engine(structured_url)
+    try:
+        assert ensure_wal_mode(engine) == "wal"
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE check_t (v INT);"))
+            conn.execute(text("INSERT INTO check_t (v) VALUES (42);"))
+            assert conn.execute(text("SELECT v FROM check_t;")).scalar() == 42
+    finally:
+        engine.dispose()
+
+    assert intended_file.exists()
+    assert intended_file.is_file()
+    created_files = {p.name for p in db_dir.iterdir() if not p.name.endswith(("-wal", "-shm"))}
+    assert created_files == {intended_name}
+
+    # Relative filename with ?, #, % inside a repo_root also creates the exact intended file
+    rel_name = "rel#2?x=y%2F.db"
+    rel_url = URL.create(drivername="sqlite", database=rel_name)
+    rel_engine = create_db_engine(rel_url, repo_root=db_dir)
+    try:
+        assert ensure_wal_mode(rel_engine) == "wal"
+    finally:
+        rel_engine.dispose()
+    assert (db_dir / rel_name).is_file()
 
 
 def test_connection_pragmas_enabled_without_per_connect_wal(tmp_path: Path) -> None:
