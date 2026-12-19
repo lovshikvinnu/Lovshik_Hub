@@ -198,8 +198,8 @@ def _map_http_exception(status_code: int) -> tuple[ErrorCode, str | None, str | 
         return ErrorCode.STATE_OR_LOCK_CONFLICT, None, None
     if status_code == 422:
         return ErrorCode.MANIFEST_VALIDATION_FAILED, None, None
-    if status_code == 503:
-        return ErrorCode.AGENT_UNAVAILABLE, None, None
+    if 500 <= status_code <= 599:
+        return ErrorCode.INTERNAL_ERROR, None, None
     return ErrorCode.INVALID_REQUEST, f"{PROBLEM_TYPE_PREFIX}http-{status_code}", f"HTTP {status_code}"
 
 
@@ -235,7 +235,10 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         code, type_override, title_override = _map_http_exception(exc.status_code)
-        detail = _SAFE_HTTP_DETAILS.get(exc.status_code, "Request could not be processed.")
+        if 500 <= exc.status_code <= 599:
+            detail = _SAFE_HTTP_DETAILS[500]
+        else:
+            detail = _SAFE_HTTP_DETAILS.get(exc.status_code, "Request could not be processed.")
         return build_problem_response(
             request,
             code=code,

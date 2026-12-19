@@ -131,6 +131,22 @@ def _build_test_app() -> FastAPI:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    @app.get("/http-500")
+    def http_500_route() -> None:
+        raise StarletteHTTPException(
+            status_code=500,
+            detail="sensitive message",
+            headers={"X-Original-Header": "preserved"},
+        )
+
+    @app.get("/http-502")
+    def http_502_route() -> None:
+        raise StarletteHTTPException(
+            status_code=502,
+            detail="upstream internal address 10.0.0.5",
+            headers={"Retry-After": "30"},
+        )
+
     @app.get("/domain-error")
     def domain_error_route() -> None:
         raise HubAPIError(
@@ -261,6 +277,37 @@ def test_http_exception_suppresses_sensitive_detail_and_preserves_headers() -> N
     assert "Allow" in res_405.headers
     assert res_405.headers["X-Request-ID"] == "trace-405"
     assert res_405.json()["detail"] == "HTTP method not allowed."
+
+
+def test_http_5xx_exception_maps_to_internal_error_safely() -> None:
+    client = TestClient(_build_test_app(), base_url="https://testserver")
+
+    # Explicit StarletteHTTPException(status_code=500, detail="sensitive message")
+    res_500 = client.get("/http-500", headers={"X-Request-ID": "trace-http-500"})
+    assert res_500.status_code == 500
+    assert res_500.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
+    assert res_500.headers["X-Request-ID"] == "trace-http-500"
+    assert res_500.headers["X-Original-Header"] == "preserved"
+    body_500 = res_500.json()
+    assert body_500["status"] == 500
+    assert body_500["code"] == "INTERNAL_ERROR"
+    assert body_500["type"] == "urn:lovshik-hub:problem:internal-error"
+    assert body_500["title"] == "Internal Server Error"
+    assert body_500["detail"] == "An unexpected internal error occurred."
+    assert body_500["request_id"] == "trace-http-500"
+    assert "sensitive message" not in res_500.text
+
+    # Other 5xx HTTPException preserves status code and headers while mapping to INTERNAL_ERROR
+    res_502 = client.get("/http-502", headers={"X-Request-ID": "trace-http-502"})
+    assert res_502.status_code == 502
+    assert res_502.headers["Retry-After"] == "30"
+    assert res_502.headers["X-Request-ID"] == "trace-http-502"
+    body_502 = res_502.json()
+    assert body_502["status"] == 502
+    assert body_502["code"] == "INTERNAL_ERROR"
+    assert body_502["type"] == "urn:lovshik-hub:problem:internal-error"
+    assert body_502["detail"] == "An unexpected internal error occurred."
+    assert "10.0.0.5" not in res_502.text
 
 
 def test_validation_errors_do_not_expose_submitted_values_or_raw_msgs() -> None:
