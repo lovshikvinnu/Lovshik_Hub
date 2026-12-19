@@ -1,0 +1,49 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*age-key*
+*.agekey
+id_rsa*
+id_ed25519*
+config/secrets/
+
+# Local databases & runtime data
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Independent app checkouts
+projects/
+
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node.js / frontend build artifacts
+node_modules/
+dist/
+build/
+.vite/
+
+# Logs & OS temporary files
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
