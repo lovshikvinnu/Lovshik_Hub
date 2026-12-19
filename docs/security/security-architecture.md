@@ -103,8 +103,8 @@ The initial admin account is provisioned exclusively via a local CLI command ind
    - The Hub API MUST NEVER expose a generic Docker `exec` or arbitrary command execution endpoint.
    - **M5 Backup Hook Safeguards:** Manifest-declared `pre_backup_hook` operations (`M5`) require explicit owner approval during onboarding/configuration, are validated by the execution agent against a restricted schema and approved executable/argument policy (never accepting host commands, shell strings, or unrestricted arguments), execute solely inside the target app container via `run_pre_backup_hook` with `shell=False`, enforce execution timeouts, output limits, and failure handling, and generate audit events.
 4. **App Container Restrictions (Enforced statically in M1 & at runtime in M3):**
-   - Forbidden: `privileged: true`, `network_mode: host`, `pid: host`, `ipc: host`, dangerous `cap_add` capabilities, device passthrough, and mounting `/var/run/docker.sock` or Hub Unix sockets.
-   - Forbidden: Arbitrary host bind mounts outside approved data paths.
+   - Forbidden: `privileged: true`, any `network_mode` field (`M1` deny-all; networking via `networks` only), `pid: host`, `ipc: host`, any `cap_add` field (`M1` deny-all policy), `devices` passthrough, and mounting `/var/run/docker.sock`, `/run/docker.sock`, Hub runtime sockets, or sensitive host system paths.
+   - Volume boundary (`M1` static policy): Only declared top-level named Docker volumes and relative bind mounts whose resolved source remains strictly inside the registered application project directory are permitted; absolute host paths, `..`/symlink escapes, and anonymous or ambiguous mounts are rejected (`422 COMPOSE_SECURITY_VIOLATION`).
 - **OPEN IMPLEMENTATION DETAIL (IMP-SEC-03 — M3):** Exact Unix socket path, OS user/group separation between Hub API and deployment agent, and structured IPC message framing/protocol over the socket.
 
 ---

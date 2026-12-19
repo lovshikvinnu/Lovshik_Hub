@@ -110,13 +110,17 @@ Lovshik Hub does **not** attempt to reimplement the full Docker Compose specific
 - **Top-level keys inspected:** `services` (required non-empty mapping; `runtime.entrypoint_service` must exist in `services`), `networks` (optional mapping), `volumes` (optional mapping), `name` (optional string).
 - **Per-service security fields inspected across every service in `services`:**
   - `privileged`: MUST be absent or `false`.
-  - `network_mode`: MUST be absent (or never `host`, `service:*`, `container:*`).
+  - `network_mode`: **Rejected whenever present in M1, regardless of value** (`host`, `bridge`, `none`, `service:*`, `container:*`, or any other value). Lovshik Hub does not support or normalize `network_mode` in M1; service networking MUST be defined through the supported top-level and per-service Compose `networks` configuration. Presence of `network_mode` fails static validation with HTTP `422` (`code: "COMPOSE_SECURITY_VIOLATION"`).
   - `pid`: MUST be absent (never `host`).
   - `ipc`: MUST be absent (never `host`).
-  - `cap_add`: Rejected if present with dangerous capabilities (e.g., `ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`, `DAC_OVERRIDE`).
+  - `cap_add`: **Deny-all in M1 — rejected whenever present in any service**, regardless of capability name. M1 does not rely on a partial dangerous-capability list and does not implement a permissive capability allowlist; capability customization is deferred to a future explicitly reviewed security decision. Presence of `cap_add` fails static validation with HTTP `422` (`code: "COMPOSE_SECURITY_VIOLATION"`).
   - `security_opt`: Rejected if disabling confinement (`seccomp:unconfined`, `apparmor:unconfined`, `label:disable`).
   - `devices`: Rejected (host hardware passthrough disallowed).
-  - `volumes`: Inspect short and long volume syntax; reject mounts referencing `/var/run/docker.sock`, `/run/docker.sock`, Hub runtime sockets, or host bind-mount paths outside approved relative/named volume forms.
+  - `volumes`: Static registration-time volume inspection (does not execute Docker; fails validation with HTTP `422`, `code: "COMPOSE_SECURITY_VIOLATION"`):
+    - **Named Docker volumes** are permitted only when declared under the top-level `volumes` mapping of `compose.yaml`.
+    - **Relative bind mounts** are permitted only when their resolved source path remains strictly inside the application's registered project directory.
+    - **Rejected unconditionally:** absolute host paths; paths that escape the registered project directory via `..` traversal or symlinks; Docker socket mounts (`/var/run/docker.sock`, `/run/docker.sock`), Hub runtime sockets, and sensitive host system paths regardless of short or long syntax; and anonymous host bind mounts or ambiguous short/long volume syntax that cannot be validated safely.
+    - Hub never resolves or accepts volume source paths outside the registered application project directory.
   - `ports`: Reject direct host port bindings on `80` or `443`, and reject host-port bindings not explicitly declared in `hub-app.yaml` (`ARC-02`).
   - `environment`: Reject plaintext literal secret patterns matching the manifest secret rules.
 
