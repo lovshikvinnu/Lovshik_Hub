@@ -1,6 +1,6 @@
 # Lovshik Hub — System Architecture
 
-> **Document Status:** Milestone 0 (Reviewed & Updated Baseline)  
+> **Document Status:** Milestone 0 (Finalized M1 Implementation Baseline)  
 > **Last Updated:** 2026-12-19  
 > **Environment Baseline:** Ubuntu 24.04.5 LTS on WSL2 (Development) -> Dedicated Linux Server (Production Target)
 
@@ -36,11 +36,11 @@ Lovshik Hub separates the **Control Plane** (Hub API + Metadata + UI) from the *
 |                           USER / OPERATOR                               |
 |        (Browser via Private VPN / SSH Tunnel; CLI / CI Webhook)         |
 +------------------------------------+------------------------------------+
-                                     | HTTPS / HTTP (Caddy)
+                                     | HTTPS / HTTP (Caddy, M3+)
                                      v
 +-------------------------------------------------------------------------+
 |                       REVERSE PROXY & INGRESS                           |
-|                         Caddy (ADR-005 — ACCEPTED)                      |
+|                     Caddy (ADR-005 — ACCEPTED, M3+)                     |
 |   - Routes hub.<domain>    --> Hub Control Plane (VPN/SSH/Local only)   |
 |   - Routes <app>.localhost --> App Ingress Containers (Dev, SYS-04)     |
 |   - Validated Caddyfile snippets + local admin reload (SYS-03)          |
@@ -52,17 +52,18 @@ Lovshik Hub separates the **Control Plane** (Hub API + Metadata + UI) from the *
 |  Host-native in WSL2 / systemd in    |               |
 |  Linux production (SYS-01, ACCEPTED) |               |
 |                                      |               |
-|  - Management UI (React+TS+Vite)     |               |
 |  - Hub API (FastAPI + Python 3.12)   |               |
-|  - Metadata Store (SQLite + Alembic) |               |
-|  - SOPS + age Secrets Manager        |               |
-|  - Audit Event Store                 |               |
+|  - SQLite + SQLAlchemy + Alembic     |               |
+|  - CLI Admin Bootstrap (M1)          |               |
+|  - Audit Event Store (M1)            |               |
+|  - SOPS+age Secrets / React UI (M2+) |               |
 +------------------+-------------------+               |
                    | Local-Only Unix Socket (restrictive permissions)
-                   | Validated Structured Operations Only (SEC-04)
+                   | Validated Structured Operations Only (SEC-04, M3+)
                    v                                   |
 +--------------------------------------+               |
 |     RESTRICTED EXECUTION AGENT       |               |
+|              (M3+)                   |               |
 |  - Docker Compose CLI (lifecycle)    |               |
 |  - Docker SDK (runtime inspection)   |               |
 |  - Caddy snippet write & reload      |               |
@@ -72,7 +73,7 @@ Lovshik Hub separates the **Control Plane** (Hub API + Metadata + UI) from the *
                    v                                   v
 +-------------------------------------------------------------------------+
 |                          EXECUTION PLANE                                |
-|                 Native Docker Engine in WSL2 (ADR-001)                  |
+|             Native Docker Engine in WSL2 (ADR-001, M3+)                 |
 |                                                                         |
 |  +-----------------------+  +-----------------------+  +-------------+  |
 |  | App Stack: Akira      |  | App Stack: Tymora     |  | FieldSense  |  |
@@ -90,17 +91,18 @@ Lovshik Hub separates the **Control Plane** (Hub API + Metadata + UI) from the *
 
 ### 2.1 Control Plane (`SYS-01 — ACCEPTED`)
 - **Host Deployment Model (`SYS-01 — ACCEPTED`):** Lovshik Hub runs as a **host-native service during WSL2 development** and as a **`systemd`-managed service in Linux production**.
-- **Hub API (`FastAPI + Python 3.12`, `ADR-002 — ACCEPTED`):** Exposes versioned REST APIs (`/api/v1`) and SSE streams (`API-01 — ACCEPTED`), validates `hub-app.yaml` manifests and operator overrides, enforces authentication (`SEC-01`, `SEC-02 — ACCEPTED`), records audit events, and dispatches structured commands to the deployment execution agent. It has **no direct Docker socket access**.
-- **Management Dashboard (`React + TypeScript + Vite`, `ADR-003 — ACCEPTED`):** Single-page web application communicating exclusively with the Hub API over authenticated `HttpOnly` session cookies (`SEC-01 — ACCEPTED`). *(Note: Deferred from M1 Scope Freeze; implemented in later milestones.)*
-- **Metadata Database (`SQLite` + SQLAlchemy + Alembic, `ADR-004 — ACCEPTED`):** Persists application registrations, manifest snapshots, operator overrides, deployment history, desired/actual state, auth sessions/users, backup records, and audit events.
-- **Secrets Management (`SOPS + age`, `SEC-05 — ACCEPTED`):** Stores encrypted configuration secrets with private keys maintained strictly outside Git.
+- **Hub API (`FastAPI + Python 3.12`, `ADR-002 — ACCEPTED`):** Exposes versioned REST APIs (`/api/v1`) with Base64URL cursor pagination (`API-02`), RFC 9457 Problem Details errors (`API-03`), and SSE log streams (`API-01`, M4); validates `hub-app.yaml` + static `compose.yaml` security rules; enforces cookie/CSRF authentication (`SEC-01`, `SEC-02`); records audit events; and (in M3+) dispatches structured operations to the deployment execution agent. It has **no direct Docker socket access**.
+- **CLI Admin Bootstrap (`M1`):** `python -m hub.cli admin bootstrap` and `rotate-password` provision and rotate the initial Argon2id admin account interactively without any public setup endpoint.
+- **Management Dashboard (`React + TypeScript + Vite`, `ADR-003 — ACCEPTED`):** Single-page web application communicating exclusively with the Hub API over authenticated `HttpOnly`/`SameSite=Lax` session cookies + CSRF tokens. *(Deferred from M1 Scope Freeze; starts in M2.)*
+- **Metadata Database (`SQLite` + SQLAlchemy + Alembic, `ADR-004 — ACCEPTED`):** Persists application registrations, manifest snapshots, operator overrides, deployment history, desired/actual state, server-side sessions, user accounts, backup records, and audit events.
+- **Secrets Management (`SOPS + age`, `SEC-05 — ACCEPTED`, `M2`):** Stores encrypted configuration secrets with `age` private keys maintained strictly outside Git.
 
-### 2.2 Restricted Execution Boundary & Execution Plane
-- **Deployment Execution Agent (`SEC-04 — ACCEPTED`):** A separate, restricted local process communicating with the Hub API exclusively over a **local-only Unix socket with restrictive permissions**. It accepts **validated structured operations only** (never arbitrary shell strings) and holds the sole execution-boundary privilege to:
-  - Invoke **Docker Compose CLI** for lifecycle operations (`up`, `down`, `build`, `pull`, `restart`) (`SYS-02 — ACCEPTED`).
-  - Use **Docker SDK (`docker-py`)** for runtime inspection (container states, health, stats, log streaming) (`SYS-02 — ACCEPTED`).
-  - Write **validated Caddyfile configuration snippets** and reload Caddy through its local administrative mechanism (`SYS-03 — ACCEPTED`).
-  - Execute **Restic** local backup and restore workflows (`BKP-01`, `BKP-02 — ACCEPTED`).
+### 2.2 Restricted Execution Boundary & Execution Plane (`M3+`)
+- **Deployment Execution Agent (`SEC-04 — ACCEPTED`):** Separate restricted local process communicating with the Hub API exclusively over a **local-only Unix socket with restrictive permissions**, accepting **validated structured operations only**:
+  - **Docker Compose CLI** for lifecycle operations (`up`, `down`, `build`, `pull`, `restart`) (`SYS-02 — ACCEPTED`).
+  - **Docker SDK (`docker-py`)** for runtime inspection (`SYS-02 — ACCEPTED`).
+  - **Validated Caddyfile configuration snippets** written and reloaded via Caddy's local administrative mechanism (`SYS-03 — ACCEPTED`).
+  - **Restic** local backup/restore and container-scoped `pre_backup_hook` execution (`BKP-01`, `BKP-02 — ACCEPTED`, `M5`).
 - **Container Runtime (`Native Docker Engine in WSL2`, `ADR-001 — ACCEPTED`):** Runs isolated per-application Compose stacks (`ADR-008 — ACCEPTED`).
 - **Reverse Proxy (`Caddy`, `ADR-005 — ACCEPTED`):** Serves `*.localhost` in local development (`SYS-04 — ACCEPTED`) and public ACME TLS domains in dedicated-server production.
 
@@ -110,12 +112,12 @@ Lovshik Hub separates the **Control Plane** (Hub API + Metadata + UI) from the *
 
 | Component | Decision Status | Primary Responsibilities | Explicit Non-Responsibilities |
 | :--- | :--- | :--- | :--- |
-| **Hub API (FastAPI + SQLAlchemy/Alembic)** | **ACCEPTED (`ADR-002`, `SYS-01`)** | Manifest & override validation, registry CRUD, auth/sessions, audit logging, deployment history, dispatching structured jobs | Direct Docker daemon calls, arbitrary shell execution, app business logic, app data |
-| **Deployment Execution Agent** | **ACCEPTED (`SEC-04`, `SYS-02`)** | Executing structured Docker Compose CLI lifecycle ops, Docker SDK inspection, validated Caddyfile snippet reload, Restic execution | Exposing public HTTP APIs, accepting raw shell commands, managing auth/RBAC |
-| **Management UI (React+TS+Vite)** | **ACCEPTED (`ADR-003`)** *(Post-M1)* | Operator dashboard, registry & lifecycle UX, SSE log viewing | Direct Docker/agent access, app business logic |
-| **Hub Metadata DB (SQLite)** | **ACCEPTED (`ADR-004`)** | Control plane records (apps, overrides, deployments, routes, users/sessions, audit events) | Storing end-user data for Akira, Tymora, FieldSense, etc. |
-| **Container Runtime (Docker Engine)** | **ACCEPTED (`ADR-001`)** | Container isolation, cgroups, healthchecks, virtual networks, persistent volumes | Application routing rules or Hub auth |
-| **Reverse Proxy (Caddy)** | **ACCEPTED (`ADR-005`, `SYS-03`, `SYS-04`)** | Virtual-host HTTP/HTTPS routing via validated snippets, TLS termination | Container orchestration, raw TCP/UDP routing, public exposure without route enablement |
+| **Hub API (FastAPI + SQLAlchemy/Alembic)** | **ACCEPTED (`ADR-002`, `SYS-01`)** | Manifest & static Compose validation, registry CRUD, cookie/CSRF auth & sessions, CLI bootstrap, audit logging, dispatching structured jobs | Direct Docker daemon calls, arbitrary shell execution, app business logic, app data |
+| **Deployment Execution Agent** *(M3+)* | **ACCEPTED (`SEC-04`, `SYS-02`)** | Executing structured Docker Compose CLI lifecycle ops, Docker SDK inspection, validated Caddyfile snippet reload, Restic execution, container-scoped backup hooks | Exposing public HTTP APIs, accepting raw shell/host commands, managing auth/RBAC |
+| **Management UI (React+TS+Vite)** *(M2+)* | **ACCEPTED (`ADR-003`)** | Operator dashboard, registry & lifecycle UX, SSE log viewing | Direct Docker/agent access, app business logic |
+| **Hub Metadata DB (SQLite)** | **ACCEPTED (`ADR-004`)** | Control plane records (apps, overrides, deployments, routes, users, server-side sessions, audit events) | Storing end-user data for Akira, Tymora, FieldSense, etc. |
+| **Container Runtime (Docker Engine)** *(M3+)* | **ACCEPTED (`ADR-001`)** | Container isolation, cgroups, healthchecks, virtual networks, persistent volumes | Application routing rules or Hub auth |
+| **Reverse Proxy (Caddy)** *(M3+)* | **ACCEPTED (`ADR-005`, `SYS-03`, `SYS-04`)** | Virtual-host HTTP/HTTPS routing via validated snippets, TLS termination | Container orchestration, raw TCP/UDP routing, public exposure without route enablement |
 | **App Repositories** | **ACCEPTED (`ADR-006`, `ARC-01`)** | App code, `Dockerfile`, `compose.yaml`, `hub-app.yaml`, internal DB migrations | Host networking, TLS certs, Hub auth, host backups |
 
 ---
@@ -124,14 +126,13 @@ Lovshik Hub separates the **Control Plane** (Hub API + Metadata + UI) from the *
 
 ### 4.1 Workspace Directory Mapping
 Under `/home/lovshik_ubuntu/Lovshik_Hub`:
-- `hub/` — Hub API, SQLAlchemy models/Alembic migrations, deployment execution agent, tests, and (post-M1) React UI.
-- `projects/` — Local Git checkouts of registered applications (`SYS-05 — ACCEPTED`) and OCI metadata caches when needed.
-- `config/` — Hub environment configuration, validated Caddyfile snippets, owner-approved operator overrides, and SOPS-encrypted secrets (with `age` private keys stored outside Git).
-- `data/` — Runtime state: Hub SQLite database, local Restic backup repository (`BKP-01`, `BKP-02`), and runtime socket/state artifacts (excluded from Git).
+- `hub/` — Hub API, CLI, SQLAlchemy models/Alembic migrations, deployment execution agent (M3+), tests, and React UI (M2+).
+- `projects/` — Local Git checkouts of registered applications (`SYS-05 — ACCEPTED`, M3+) and OCI metadata caches when needed (excluded from Hub Git repo).
+- `config/` — Hub environment configuration, validated Caddyfile snippets (M3+), owner-approved operator overrides (M2+), and SOPS-encrypted secrets (M2+; `age` private keys stored outside Git).
+- `data/` — Runtime state: Hub SQLite database, local Restic backup repository (`BKP-01`, `BKP-02`, M5), and runtime artifacts (excluded from Hub Git repo).
 - `docs/` — Architecture documentation, ADRs, API specs, and roadmap.
 
 ### 4.2 Configuration Precedence (`ARC-03 — ACCEPTED`)
-When resolving effective configuration for any registered application, strict precedence applies:
 1. **Hub-enforced security restrictions** *(highest — immutable)*
 2. **Owner-approved operator overrides**
 3. **Application manifest defaults (`hub-app.yaml`)** *(lowest)*
@@ -139,7 +140,7 @@ When resolving effective configuration for any registered application, strict pr
 Security restrictions cannot be overridden by application manifests or ordinary operator configuration.
 
 ### 4.3 Network & Exposure Boundary
-- **Default Non-Exposure:** Registering an application **never** makes it publicly accessible automatically. Routing requires explicit enablement and healthy/deployed state.
+- **Default Non-Exposure:** Registering an application **never** makes it publicly accessible automatically.
 - **Internal App Networks (`<app_id>_internal`):** Private Docker bridge networks isolating app databases and workers.
 - **Ingress Network (`hub_ingress`):** Only Caddy and explicitly routed HTTP service containers attach here.
 - **TCP/UDP Ports (`ARC-02 — ACCEPTED`):** Explicitly declared TCP/UDP ports are supported when host-port exposure is backed by owner-approved configuration; Caddy HTTP/HTTPS routing remains separate.
@@ -159,11 +160,11 @@ Security restrictions cannot be overridden by application manifests or ordinary 
 
 ---
 
-## 6. Open Implementation Details
+## 6. Open Implementation Details (Post-M1 Only)
 
-All core architectural decisions above are **ACCEPTED**. The following implementation-level details remain to be finalized in their respective milestones:
-- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-01):** Exact `systemd` unit user/group, socket directory (`/run/lovshik-hub/` vs. `data/`), and process supervision layout for Hub API and deployment agent.
-- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-02):** Exact Compose override generation mechanics (`-f compose.yaml -f hub.override.yaml`) used by the agent to apply resource caps, networks, and labels without modifying app repository files.
-- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-03):** Exact local administrative reload mechanism for Caddy (`caddy validate` + `caddy reload` CLI vs. local Caddy admin endpoint) and snippet file layout in `config/`.
-- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-04):** WSL2 local port binding (`80`/`443` vs. unprivileged ports) and local internal CA trust instructions for Windows browsers accessing `*.localhost`.
-- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-05):** Git credential handling (SSH deploy keys vs. HTTPS tokens) for private repository checkouts under `projects/`.
+All M1 implementation details are resolved. The following post-M1 implementation details remain for M2–M7:
+- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-01 — M3/M7):** Exact `systemd` unit user/group, socket directory, and process supervision layout for Hub API and deployment agent.
+- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-02 — M3):** Exact Compose override generation mechanics (`-f compose.yaml -f hub.override.yaml`) used by the agent to apply resource caps, networks, and labels without modifying app repository files.
+- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-03 — M3):** Exact local administrative reload mechanism for Caddy (`caddy validate` + `caddy reload` CLI vs. local Caddy admin endpoint) and snippet file layout in `config/`.
+- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-04 — M3):** WSL2 local port binding (`80`/`443` vs. unprivileged ports) and local internal CA trust instructions for Windows browsers accessing `*.localhost`.
+- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-05 — M3):** Git credential handling (SSH deploy keys vs. HTTPS tokens) for private repository checkouts under `projects/`.

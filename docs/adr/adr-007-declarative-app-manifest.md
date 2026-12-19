@@ -20,19 +20,20 @@ Adopt a **declarative manifest contract** requiring **`hub-app.yaml` alongside `
   1. Hub-enforced security restrictions *(non-overridable)*
   2. Owner-approved operator overrides
   3. Application manifest defaults
+- **M1 Static Validation Boundary:** At registration time (`M1`), Hub safely parses `hub-app.yaml` (rejecting duplicate YAML keys, unknown fields, invalid IDs/ports/resources, and literal secrets) and statically inspects the referenced `compose.yaml` for prohibited security-sensitive configuration—never executing `docker compose` or requiring Docker during registration.
+- **Container-Scoped Backup Hooks (`M5`):** Declared `pre_backup_hook` commands cannot execute arbitrary host commands or shell strings; they execute only as structured, shell-free `docker exec` invocations inside the target app container.
 - Applications **never become publicly accessible automatically upon registration**.
 
 ## Consequences
 
 ### Positive
 - Preserves full independence: every application remains runnable locally using standard `compose.yaml` without Lovshik Hub.
-- Enforces strict schema and security validation before any deployment occurs.
+- Enforces strict schema and security validation at registration without coupling M1 to Docker runtime execution.
 - Keeps Hub free of application-specific business logic or database coupling.
 
 ### Negative / Trade-offs
 - Requires maintaining a `hub-app.yaml` file alongside `compose.yaml` in each managed application repository.
 
-## Open Implementation Details
-- **OPEN IMPLEMENTATION DETAIL (IMP-ARC-01):** Exact Compose override generation/merging mechanics so Hub injects `hub_ingress`, resource caps, and labels without mutating the repository's `compose.yaml`.
-- **OPEN IMPLEMENTATION DETAIL (IMP-ARC-02):** Exact YAML/JSON schema fields for `runtime.ports` and owner-approval flags.
-- **OPEN IMPLEMENTATION DETAIL (IMP-ARC-03):** Storage format and diffing structure for operator overrides in SQLite and `config/`.
+## Open Implementation Details (Post-M1)
+- **OPEN IMPLEMENTATION DETAIL (IMP-ARC-02 — M2/M3):** Exact `runtime.ports` host bind IP restriction field when owner approval is granted (`ARC-02`).
+- **OPEN IMPLEMENTATION DETAIL (IMP-ARC-03 — M2):** Storage representation and diffing structure for operator overrides in SQLite and `config/`.

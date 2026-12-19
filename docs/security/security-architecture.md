@@ -1,6 +1,6 @@
 # Lovshik Hub — Security Architecture
 
-> **Document Status:** Milestone 0 (Reviewed & Updated Baseline — `SEC-01` through `SEC-06` ACCEPTED; `ADR-009` ACCEPTED)  
+> **Document Status:** Milestone 0 (Finalized M1 Implementation Baseline — `SEC-01` through `SEC-06` ACCEPTED; `ADR-009` ACCEPTED)  
 > **Last Updated:** 2026-12-19
 
 ---
@@ -20,25 +20,62 @@ Lovshik Hub's control plane manages containers, ingress routing, encrypted secre
 
 ---
 
-## 2. Authentication (`SEC-01`, `SEC-02`, `SEC-03 — ACCEPTED`)
+## 2. Authentication & Session Baseline (`SEC-01`, `SEC-02`, `SEC-03 — ACCEPTED`)
 
 ### 2.1 Browser / Operator Authentication (`SEC-01 — ACCEPTED`)
-- **Session Cookies:** Browser authentication uses **`HttpOnly`, `Secure`, and `SameSite` session cookies** backed by server-side session records in SQLite (with strong password hashing such as Argon2id/bcrypt and login rate limiting).
-- **OPEN IMPLEMENTATION DETAIL (IMP-SEC-01):** Exact `SameSite` mode (`Lax` vs. `Strict`), session expiration/idle timeout policy, CSRF token enforcement on cookie-authenticated mutating requests, and local HTTP/HTTPS cookie behavior under `*.localhost` in WSL2 dev.
+Browser authentication uses **server-side session records** stored in SQLite (`sessions` table) paired with hardened session cookies and CSRF protection:
 
-### 2.2 Phased Auth & RBAC Rollout (`SEC-02 — ACCEPTED`)
-- **Milestone 1:** **Single local admin bootstrap** — protects all management endpoints with a single bootstrapped admin identity; multi-user administration is explicitly excluded from M1.
+| Control | Baseline Specification |
+| :--- | :--- |
+| **Cookie Flags** | `HttpOnly=true`, `SameSite=Lax`, `Secure=true` in production |
+| **Session Store** | Server-side session records in SQLite (opaque cryptographically random session ID; hashed or high-entropy token reference) |
+| **Absolute Lifetime** | **12 hours** (`43200` seconds) maximum from login; non-extendable |
+| **Idle Timeout** | **30 minutes** (`1800` seconds) configurable idle expiration (`last_seen_at` sliding check) |
+| **Password Hashing** | **Argon2id** |
+| **CSRF Protection** | Required for all cookie-authenticated state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding `POST /api/v1/auth/login`) via CSRF token header (`X-CSRF-Token`) bound to the active session |
+| **Session Invalidation** | Logout deletes/revokes the active session; password rotation revokes **all** existing sessions for the account |
+
+### 2.2 Local Development `Secure` Cookie Strategy
+- **`Secure=true` is mandatory in production** and must never be silently disabled in production deployments.
+- For **local WSL2 development and automated tests**:
+  - Modern browsers treat `http://localhost` and `http://*.localhost` as potentially trustworthy origins for `Secure` cookies, and FastAPI automated test clients can simulate HTTPS (`base_url="https://testserver"`).
+  - If plain HTTP testing on non-HTTPS local loopback is needed during development, any relaxation of `Secure` MUST require an explicit, non-default development-only setting (e.g., `HUB_ENV=development` paired with explicit `HUB_COOKIE_SECURE=false`) that is **rejected at startup** when `HUB_ENV=production`.
+
+### 2.3 Phased Auth & RBAC Rollout (`SEC-02 — ACCEPTED`)
+- **Milestone 1:** **Single local admin bootstrap** via CLI only (`Section 3`). There is **no publicly accessible first-admin setup endpoint**.
 - **Milestone 2:** **Multi-user RBAC** (`viewer`, `operator`, `admin`) and scoped API tokens for CI/automation.
-- **OPEN IMPLEMENTATION DETAIL (IMP-SEC-02):** Exact M1 single-admin credential bootstrap command/environment variable contract and initial password rotation workflow.
 
-### 2.3 Managed App Authentication (`SEC-03 — ACCEPTED`)
-- **Centralized ForwardAuth / SSO is deferred.** Managed applications continue to handle their own authentication if needed until a future milestone introduces optional Caddy `forward_auth`.
+### 2.4 Managed App Authentication (`SEC-03 — ACCEPTED`)
+- **Centralized ForwardAuth / SSO is deferred.** Managed applications continue to handle their own authentication until a future milestone introduces optional Caddy `forward_auth`.
 
 ---
 
-## 3. Authorization (`SEC-02 — ACCEPTED`)
+## 3. M1 Admin Bootstrap Contract (CLI-Only)
 
-- **M1:** Single bootstrapped `admin` identity; unauthenticated requests to protected management endpoints are rejected (`401 Unauthorized`).
+The initial admin account is provisioned exclusively via a local CLI command independent of any future React dashboard:
+
+### 3.1 Commands & Arguments
+- **Initial Bootstrap:**
+  `python -m hub.cli admin bootstrap --username <username>`
+- **Password Rotation:**
+  `python -m hub.cli admin rotate-password --username <username>`
+
+### 3.2 Behavioral Rules
+1. **Interactive Secret Input:** Both commands MUST prompt interactively for the password (and confirmation) using masked terminal input (`getpass`). Plaintext `--password` CLI flags are **forbidden** so credentials never appear in shell history, process lists, or logs.
+2. **No Default Credentials:** Lovshik Hub ships with zero built-in/default username or password.
+3. **Argon2id Hashing:** Passwords are validated for minimum policy requirements and hashed with **Argon2id** before storage.
+4. **First-Admin-Only Creation (`bootstrap`):**
+   - Succeeds **only when zero admin users exist** in the database.
+   - If an admin account already exists, `bootstrap` MUST exit with a non-zero status code and refuse to create or overwrite an account, directing the operator to `rotate-password`.
+5. **Password Rotation (`rotate-password`):**
+   - Verifies the target admin account exists, hashes the new password with **Argon2id**, updates the credential record, and **immediately revokes all existing server-side sessions** for that user.
+6. **Audit Events:** Both `bootstrap` and `rotate-password` emit immutable audit events (`auth.admin.bootstrapped`, `auth.admin.password_rotated`) without logging credential material.
+
+---
+
+## 4. Authorization (`SEC-02 — ACCEPTED`)
+
+- **M1:** Single bootstrapped `admin` identity; all `/api/v1/*` management endpoints require a valid authenticated session (plus CSRF token on state-changing requests). Unauthenticated requests fail with RFC 9457 `401 Unauthorized`.
 - **M2+ RBAC Matrix:**
 
 | Role | View Apps/Logs/Health | Trigger Deploy / Start / Stop / Backup | Register / Update Overrides / Secrets / Purge / Users |
@@ -47,39 +84,44 @@ Lovshik Hub's control plane manages containers, ingress routing, encrypted secre
 | **`operator`** | Yes | Yes | No (cannot read or mutate plaintext secrets) |
 | **`admin`** | Yes | Yes | Yes |
 
+- **Purge Authorization:** `Purge` (`POST /api/v1/apps/{app_id}/purge`) is separately authorized (`admin` only + explicit confirmation) and separately audited; `Unregister` never implicitly triggers `Purge`.
 - **Owner-Approved Overrides (`ARC-03`, `ARC-02`):** Security-sensitive configuration such as host TCP/UDP port exposure or elevated operator overrides requires explicit owner/admin approval and cannot weaken Hub security restrictions.
 
 ---
 
-## 4. Docker & Execution Boundary (`SEC-04 — ACCEPTED`, Mandatory Rules 4–7)
+## 5. Docker & Execution Boundary (`SEC-04 — ACCEPTED`, Mandatory Rules 4–7)
 
-To ensure the FastAPI web layer never directly holds raw Docker daemon access:
+*(Scheduled for M3 implementation; enforced structurally in M1 manifest/Compose static checks.)*
 
 1. **Separated Processes (`SEC-04 — ACCEPTED`):**
    - **Hub API (`FastAPI`):** Handles HTTP requests, authentication, manifest validation, SQLite state, and audit logging. It does **not** mount or connect to `/var/run/docker.sock`.
    - **Deployment Execution Agent:** Separate local worker process with exclusive access to the Docker boundary (Docker Compose CLI for lifecycle, Docker SDK for inspection) and Caddy reload/Restic operations.
 2. **Local-Only Unix Socket IPC:**
-   - Hub API communicates with the deployment agent exclusively over a **local-only Unix domain socket** with restrictive filesystem permissions (e.g., dedicated user/group ownership, `0660`, never bound to TCP).
+   - Hub API communicates with the deployment agent exclusively over a **local-only Unix domain socket** with restrictive filesystem permissions (never bound to TCP).
 3. **Validated Structured Operations Only:**
-   - The agent exposes a fixed set of typed operations (e.g., `deploy_stack`, `stop_stack`, `inspect_stack`, `stream_logs`, `sync_caddy_route`, `run_backup`) with strict schema validation—no shell interpolation (`shell=False`) and no arbitrary command endpoints.
-4. **App Container Restrictions (Enforced in Manifest Validation & Compose Overrides):**
-   - Forbidden: `privileged: true`, `network_mode: host`, `pid: host`, `ipc: host`, dangerous Linux capabilities, and mounting `/var/run/docker.sock` or Hub Unix sockets.
+   - The agent exposes a fixed set of typed operations (`deploy_stack`, `stop_stack`, `inspect_stack`, `stream_logs`, `sync_caddy_route`, `run_backup`, `run_pre_backup_hook`, `purge_stack`) with strict schema validation—no shell interpolation (`shell=False`) and no arbitrary host command execution.
+   - The Hub API MUST NEVER expose a generic Docker `exec` or arbitrary command execution endpoint.
+   - **M5 Backup Hook Safeguards:** Manifest-declared `pre_backup_hook` operations (`M5`) require explicit owner approval during onboarding/configuration, are validated by the execution agent against a restricted schema and approved executable/argument policy (never accepting host commands, shell strings, or unrestricted arguments), execute solely inside the target app container via `run_pre_backup_hook` with `shell=False`, enforce execution timeouts, output limits, and failure handling, and generate audit events.
+4. **App Container Restrictions (Enforced statically in M1 & at runtime in M3):**
+   - Forbidden: `privileged: true`, `network_mode: host`, `pid: host`, `ipc: host`, dangerous `cap_add` capabilities, device passthrough, and mounting `/var/run/docker.sock` or Hub Unix sockets.
    - Forbidden: Arbitrary host bind mounts outside approved data paths.
-- **OPEN IMPLEMENTATION DETAIL (IMP-SEC-03):** Exact Unix socket path, OS user/group separation between Hub API and deployment agent, and structured IPC message framing/protocol over the socket.
+- **OPEN IMPLEMENTATION DETAIL (IMP-SEC-03 — M3):** Exact Unix socket path, OS user/group separation between Hub API and deployment agent, and structured IPC message framing/protocol over the socket.
 
 ---
 
-## 5. Secret Management (`SEC-05 — ACCEPTED`)
+## 6. Secret Management (`SEC-05 — ACCEPTED`)
 
-- **Encryption Stack:** **`SOPS` + `age`** is used for encrypted configuration secrets.
+*(Scheduled for M2 implementation; M1 rejects literal secrets in manifests and Compose definitions.)*
+
+- **Encryption Stack:** **`SOPS` + `age`** for encrypted configuration secrets.
 - **Key Custody Rule:** **`age` private keys MUST remain strictly outside Git** (and outside `projects/` and `docs/`), stored in a protected host location with restrictive file permissions (`0600`).
-- **Repository Hygiene:** `.gitignore` must exclude `.env*`, `data/`, plaintext secret files, and `age` private keys. Manifests (`hub-app.yaml`) declare secret key names only.
-- **Runtime Injection & Redaction:** Secrets are decrypted only at deployment/runtime boundary by the authorized workflow and injected into app containers without logging plaintext values in API responses, SSE log streams, or audit records.
-- **OPEN IMPLEMENTATION DETAIL (IMP-SEC-04):** Exact `age` key location on host/server, SOPS file directory layout under `config/`, and ephemeral env/secret delivery mechanism into `docker compose`.
+- **Repository Hygiene:** `.gitignore` excludes `.env*`, `data/`, plaintext secret files, and `age` private keys. Manifests (`hub-app.yaml`) declare secret key names only.
+- **Log Redaction:** Secrets must never appear in API responses, SSE log streams, or audit records.
+- **OPEN IMPLEMENTATION DETAIL (IMP-SEC-04 — M2):** Exact `age` key location on host/server, SOPS file directory layout under `config/`, and ephemeral env/secret delivery mechanism into `docker compose`.
 
 ---
 
-## 6. Network Exposure (`SEC-06 — ACCEPTED`)
+## 7. Network Exposure (`SEC-06 — ACCEPTED`)
 
 - **Admin Interface Exposure (`SEC-06 — ACCEPTED`):** Lovshik Hub's management dashboard and administrative API are accessible **only through private VPN / SSH access (or localhost in WSL2 dev)**—**not** exposed to the public internet in the initial release.
 - **Application Registration Rule:** Registering an application never makes it publicly accessible automatically.
@@ -87,20 +129,20 @@ To ensure the FastAPI web layer never directly holds raw Docker daemon access:
   - App databases and internal services remain on `<app_id>_internal` bridge networks with no host bindings.
   - Only explicitly routed HTTP app containers attach to `hub_ingress`.
   - Declared non-HTTP TCP/UDP ports (`ARC-02`) remain closed unless explicitly authorized via owner-approved configuration.
-- **OPEN IMPLEMENTATION DETAIL (IMP-SEC-05):** Exact firewall (`ufw`/`nftables`) and Caddy bind/allowlist configuration for restricting admin routes to VPN/SSH-tunnel interfaces on the dedicated server.
+- **OPEN IMPLEMENTATION DETAIL (IMP-SEC-05 — M7):** Exact firewall (`ufw`/`nftables`) and Caddy bind/allowlist configuration for restricting admin routes to VPN/SSH-tunnel interfaces on the dedicated server.
 
 ---
 
-## 7. Audit Logging (Mandatory Rule 8)
+## 8. Audit Logging (Mandatory Rule 8)
 
 Every privileged and state-mutating administrative operation MUST produce an immutable audit event in SQLite (`audit_events`) — established as a foundational component in **M1**:
 
 ### Required Audit Fields
 - `event_id` (UUID/ULID)
 - `timestamp` (UTC ISO-8601)
-- `actor_id` & `actor_type` (`admin`, `user`, `api_token`, `system`)
-- `source_ip`
-- `action` (e.g., `auth.login.success`, `auth.login.failed`, `app.register`, `app.override.update`, `app.deploy`, `app.stop`, `app.unregister`, `app.purge`, `secret.updated`, `backup.created`, `backup.restored`)
+- `actor_id` & `actor_type` (`admin`, `user`, `api_token`, `cli`, `system`)
+- `source_ip` (or `local-cli` for CLI bootstrap/rotation)
+- `action` (e.g., `auth.admin.bootstrapped`, `auth.admin.password_rotated`, `auth.login.success`, `auth.login.failed`, `auth.logout`, `app.register`, `app.update`, `app.unregister`, `app.purge`, `app.override.update`, `app.deploy`, `app.stop`, `secret.updated`, `backup.created`, `backup.restored`)
 - `target_type` & `target_id`
 - `outcome` (`success`, `failure`, `denied`)
 - `details` (sanitized JSON metadata — zero secret values)

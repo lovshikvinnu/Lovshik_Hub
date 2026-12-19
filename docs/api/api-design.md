@@ -1,6 +1,6 @@
 # Lovshik Hub — REST API Design
 
-> **Document Status:** Milestone 0 (Reviewed & Updated Baseline — `API-01`, `API-02`, `API-03`, `SEC-01`, `SEC-02` ACCEPTED)  
+> **Document Status:** Milestone 0 (Finalized M1 Implementation Baseline — `API-01`, `API-02`, `API-03`, `SEC-01`, `SEC-02` ACCEPTED)  
 > **Backend Baseline:** FastAPI + Python 3.12 (`ADR-002 — ACCEPTED`)  
 > **Last Updated:** 2026-12-19
 
@@ -11,21 +11,23 @@
 - **API Style:** Resource-oriented JSON REST API served by FastAPI (`ADR-002 — ACCEPTED`), with OpenAPI schema generation.
 - **Versioning Strategy:** Explicit URI path prefix **`/api/v1`** for all control plane endpoints. Breaking contract changes introduce `/api/v2`.
 - **Health Probe Endpoint:** Unversioned `GET /health` at the service root returning minimal non-sensitive status (`{"status": "ok"}`).
-- **Scope Note (M1 Freeze):** M1 implements the backend foundation, authentication bootstrap, manifest validation, application registry endpoints (`/api/v1/apps`), and audit log foundation. Lifecycle/Docker/Caddy/SSE/Backup endpoints are implemented in M2–M5.
+- **Scope Note (M1 Freeze):** M1 implements the backend foundation, cookie-authenticated single-admin endpoints, manifest/Compose static validation, application registry endpoints (`/api/v1/apps`), and audit log query foundation. Lifecycle, Docker, Caddy, secrets, SSE, and backup endpoints are implemented in M2–M5.
 
 ---
 
 ## 2. Authentication & Security Requirements (`SEC-01`, `SEC-02 — ACCEPTED`)
 
 - **Default Protection:** All `/api/v1/*` endpoints require authentication by default, except `POST /api/v1/auth/login` (and unversioned `GET /health`).
-- **Browser Auth (`SEC-01 — ACCEPTED`):** `HttpOnly`, `Secure`, and `SameSite` session cookies.
+- **No Public Setup Endpoint:** There is **no** public first-admin bootstrap endpoint; initial admin creation is CLI-only (`security-architecture.md`).
+- **Browser Auth (`SEC-01 — ACCEPTED`):** Server-side sessions in SQLite with **`HttpOnly=true`**, **`SameSite=Lax`**, and **`Secure=true`** (in production) session cookies, **12-hour** absolute lifetime, and **30-minute** configurable idle timeout.
+- **CSRF Protection:** All cookie-authenticated state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding `POST /api/v1/auth/login`) MUST supply a valid `X-CSRF-Token` header matching the active session.
 - **Phased Auth (`SEC-02 — ACCEPTED`):**
   - **M1:** Single bootstrapped local admin account.
   - **M2+:** Multi-user RBAC (`viewer`, `operator`, `admin`) and scoped API tokens.
 - **Mandatory Rules:**
   - Hub API must **never** expose arbitrary shell execution endpoints.
   - Every privileged operation must generate an audit event.
-  - Unauthorized requests return `401 Unauthorized`; insufficient privileges return `403 Forbidden`.
+  - Unauthorized requests return RFC 9457 `401 Unauthorized`; insufficient privileges or CSRF failures return RFC 9457 `403 Forbidden`.
 
 ---
 
@@ -36,19 +38,19 @@ All collections use plural lowercase nouns (`kebab-case` for multi-word paths):
 ### 3.1 Authentication & Access
 | Method | Path | Target Milestone | Min Role (M2+) | Purpose |
 | :--- | :--- | :---: | :---: | :--- |
-| `POST` | `/api/v1/auth/login` | M1 | Public | Authenticate and set `HttpOnly`/`Secure`/`SameSite` session cookie |
-| `POST` | `/api/v1/auth/logout` | M1 | Authenticated | Invalidate active session and clear cookie |
-| `GET` | `/api/v1/auth/me` | M1 | Authenticated | Return current authenticated identity |
+| `POST` | `/api/v1/auth/login` | M1 | Public | Authenticate with Argon2id-verified credentials; issue session cookie + CSRF token |
+| `POST` | `/api/v1/auth/logout` | M1 | Authenticated | Invalidate server-side session and clear cookie |
+| `GET` | `/api/v1/auth/me` | M1 | Authenticated | Return current authenticated identity and session metadata |
 | `GET` / `POST` / `DELETE` | `/api/v1/users`, `/api/v1/tokens` | M2 | `admin` | Multi-user RBAC and scoped CI token management |
 
 ### 3.2 Application Registry & Overrides (`M1` Core + `M2` Overrides)
 | Method | Path | Target Milestone | Min Role (M2+) | Purpose |
 | :--- | :--- | :---: | :---: | :--- |
-| `GET` | `/api/v1/apps` | M1 | `viewer` | Cursor-paginated list of registered apps (`desired_state`, `actual_state`) |
-| `POST` | `/api/v1/apps` | M1 | `admin` | Validate `hub-app.yaml` + contract rules and register app (`REGISTERED`, not publicly exposed) |
+| `GET` | `/api/v1/apps` | M1 | `viewer` | Cursor-paginated list of registered apps ordered by `(created_at, id)` |
+| `POST` | `/api/v1/apps` | M1 | `admin` | Statically validate `hub-app.yaml` + `compose.yaml` and register app (`REGISTERED`, not publicly exposed) |
 | `GET` | `/api/v1/apps/{app_id}` | M1 | `viewer` | Fetch registered app metadata, manifest version, and configuration state |
-| `PATCH` | `/api/v1/apps/{app_id}` | M1 / M2 | `admin` | Update registration metadata / validated operator overrides (`ARC-03` precedence) |
-| `DELETE` | `/api/v1/apps/{app_id}` | M1 / M3 | `admin` | **Unregister** app (removes Hub registration; preserves persistent volumes per `LC-03`) |
+| `PATCH` | `/api/v1/apps/{app_id}` | M1 / M2 | `admin` | Update registration metadata (M1) / validated operator overrides (M2, `ARC-03` precedence) |
+| `DELETE` | `/api/v1/apps/{app_id}` | M1 / M3 | `admin` | **Unregister** app (non-destructive; preserves persistent volumes per `LC-03`; never invokes purge) |
 | `POST` | `/api/v1/apps/{app_id}/purge` | M3 | `admin` | **Purge** app containers/volumes after separate explicit confirmation (`LC-03`) |
 
 ### 3.3 Application Lifecycle & Deployments (`M3`)
@@ -71,20 +73,28 @@ All collections use plural lowercase nouns (`kebab-case` for multi-word paths):
 | `GET` | `/api/v1/apps/{app_id}/logs/stream` | M4 | `viewer` | Live log streaming via **Server-Sent Events (`text/event-stream`)** (`API-01`) |
 | `GET` | `/api/v1/system/status` | M4 | `viewer` | Host CPU/RAM/disk, Docker Engine & Caddy inspection status |
 | `GET` / `POST` | `/api/v1/backups`, `/api/v1/backups/{id}/restore` | M5 | `viewer`/`operator`/`admin` | Restic backup and explicit restore operations (`BKP-01`, `BKP-02`) |
-| `GET` | `/api/v1/audit-logs` | M1 | `viewer`/`admin` | Cursor-paginated immutable audit event query |
+| `GET` | `/api/v1/audit-logs` | M1 | `viewer`/`admin` | Cursor-paginated immutable audit event query ordered by `(created_at, id)` |
 
 ---
 
 ## 4. Request, Response & Pagination Conventions (`API-01`, `API-02 — ACCEPTED`)
 
 ### 4.1 General Conventions
-- **Media Type:** `application/json; charset=utf-8` for standard endpoints; `text/event-stream` for SSE (`API-01 — ACCEPTED`); `application/problem+json` for errors (`API-03 — ACCEPTED`).
+- **Media Types:** `application/json; charset=utf-8` for standard endpoints; `text/event-stream` for SSE (`API-01 — ACCEPTED`); `application/problem+json` for all `4xx`/`5xx` errors (`API-03 — ACCEPTED`).
 - **Timestamps:** UTC ISO-8601 (`2026-12-19T13:30:00Z`).
 - **Asynchronous Operations:** Lifecycle, backup, and restore mutations return `202 Accepted` with a job/deployment reference.
 
 ### 4.2 Cursor-Based Pagination (`API-02 — ACCEPTED`)
-All collection endpoints use **cursor-based pagination** (`?cursor=<opaque_token>&limit=<int>`):
+All collection endpoints (`GET /api/v1/apps`, `GET /api/v1/audit-logs`, `GET /api/v1/apps/{app_id}/deployments`, etc.) enforce deterministic **cursor-based pagination**:
 
+- **Ordering:** Stable sort by **`(created_at, id)`** ascending (`created_at ASC, id ASC`).
+- **Cursor Encoding:** Opaque **Base64URL** (unpadded or standard Base64URL) encoded `(created_at, id)` tuple.
+- **Query Parameters:** `?cursor=<opaque_base64url>&limit=<int>`
+  - **Default `limit`:** `50`
+  - **Maximum `limit`:** `200` (requests with `limit < 1` or `limit > 200` are rejected with HTTP `400 Bad Request`)
+- **Invalid Cursors:** Malformed, non-Base64URL, tampered, or undecodable `cursor` values are rejected with **HTTP `400 Bad Request`** (`code: "INVALID_CURSOR"`, `application/problem+json`).
+
+Example response (`limit=50`, Base64URL-encoded `{"created_at":"2026-12-19T13:30:00Z","id":"akira"}`):
 ```json
 {
   "items": [
@@ -100,24 +110,53 @@ All collection endpoints use **cursor-based pagination** (`?cursor=<opaque_token
   ],
   "pagination": {
     "limit": 50,
-    "next_cursor": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMi0xOVQxMzozMDowMFoiLCJpZCI6ImFraXJhIn0=",
-    "has_more": false
+    "next_cursor": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMi0xOVQxMzozMDowMFoiLCJpZCI6ImFraXJhIn0",
+    "has_more": true
   }
 }
 ```
 
 ### 4.3 Live Log Streaming (`API-01 — ACCEPTED`)
-- Implemented using **Server-Sent Events (SSE)** over `GET /api/v1/apps/{app_id}/logs/stream` (`Content-Type: text/event-stream`), compatible with Caddy streaming and standard browser `EventSource`.
+- Implemented in **M4** using **Server-Sent Events (SSE)** over `GET /api/v1/apps/{app_id}/logs/stream` (`Content-Type: text/event-stream`), compatible with Caddy streaming and standard browser `EventSource`.
+- **OPEN IMPLEMENTATION DETAIL (IMP-API-03 — M4):** SSE event names (`log`, `heartbeat`, `end`), heartbeat interval, and `Last-Event-ID` resume semantics.
 
 ---
 
 ## 5. Error Handling (`API-03 — ACCEPTED`: RFC 9457 Problem Details)
 
-All `4xx` and `5xx` API errors conform to **RFC 9457 Problem Details** (`Content-Type: application/problem+json`):
+All `4xx` and `5xx` API errors conform to **RFC 9457 Problem Details** with media type **`application/problem+json`**.
 
+### 5.1 Canonical Problem Type URI Namespace
+All problem `type` URIs follow the canonical namespace:
+
+`urn:lovshik-hub:problem:<error-slug>`
+
+Using a host-independent URN namespace prevents environment-specific URL drift between WSL2 local development (`*.localhost`) and dedicated-server deployments.
+
+### 5.2 Centralized Machine-Readable Error Code Registry
+
+| `code` | HTTP Status | Problem `type` | Meaning |
+| :--- | :---: | :--- | :--- |
+| `INVALID_REQUEST` | `400` | `urn:lovshik-hub:problem:invalid-request` | Malformed JSON/YAML payload or invalid query parameter (e.g., `limit`) |
+| `INVALID_CURSOR` | `400` | `urn:lovshik-hub:problem:invalid-cursor` | Malformed or undecodable pagination cursor |
+| `AUTH_REQUIRED` | `401` | `urn:lovshik-hub:problem:auth-required` | Missing, expired, or revoked session cookie |
+| `AUTH_INVALID_CREDENTIALS` | `401` | `urn:lovshik-hub:problem:auth-invalid-credentials` | Invalid username or password |
+| `FORBIDDEN` | `403` | `urn:lovshik-hub:problem:forbidden` | Authenticated actor lacks permission for the operation |
+| `CSRF_VALIDATION_FAILED` | `403` | `urn:lovshik-hub:problem:csrf-validation-failed` | Missing or invalid `X-CSRF-Token` header on state-changing request |
+| `RESOURCE_NOT_FOUND` | `404` | `urn:lovshik-hub:problem:resource-not-found` | Target `app_id`, `deployment_id`, or `backup_id` does not exist |
+| `DUPLICATE_APP_ID` | `409` | `urn:lovshik-hub:problem:duplicate-app-id` | Application ID or reserved subdomain already registered |
+| `STATE_OR_LOCK_CONFLICT` | `409` | `urn:lovshik-hub:problem:state-or-lock-conflict` | Invalid state conflict (e.g., unregistering a running app) or concurrent lock held |
+| `MANIFEST_VALIDATION_FAILED` | `422` | `urn:lovshik-hub:problem:manifest-validation-failed` | Schema, field type, duplicate YAML key, or literal secret check failed |
+| `COMPOSE_SECURITY_VIOLATION` | `422` | `urn:lovshik-hub:problem:compose-security-violation` | Prohibited Compose privilege, host namespace, or disallowed mount/port detected |
+| `UNSUPPORTED_SCHEMA_VERSION` | `422` | `urn:lovshik-hub:problem:unsupported-schema-version` | Manifest `schema_version` major version is unsupported |
+| `PURGE_CONFIRMATION_REQUIRED` | `422` | `urn:lovshik-hub:problem:purge-confirmation-required` | Purge invoked without valid explicit confirmation |
+| `AGENT_UNAVAILABLE` | `503` | `urn:lovshik-hub:problem:agent-unavailable` | Execution agent, Docker Engine, or Caddy unreachable (M3+) |
+| `INTERNAL_ERROR` | `500` | `urn:lovshik-hub:problem:internal-error` | Unexpected internal server error |
+
+### 5.3 Example Error Response (`Content-Type: application/problem+json`)
 ```json
 {
-  "type": "https://lovshik-hub.local/problems/manifest-validation-failed",
+  "type": "urn:lovshik-hub:problem:manifest-validation-failed",
   "title": "Manifest Validation Failed",
   "status": 422,
   "detail": "Application manifest failed schema and security validation.",
@@ -132,22 +171,3 @@ All `4xx` and `5xx` API errors conform to **RFC 9457 Problem Details** (`Content
   ]
 }
 ```
-
-### Standard HTTP Status Mapping
-| HTTP Status | Meaning in Lovshik Hub |
-| :--- | :--- |
-| `400 Bad Request` | Malformed JSON/YAML syntax or invalid cursor/query parameter |
-| `401 Unauthorized` | Missing, expired, or invalid session cookie or credentials |
-| `403 Forbidden` | Authenticated actor lacks permission for the operation |
-| `404 Not Found` | `app_id`, `deployment_id`, or `backup_id` not found |
-| `409 Conflict` | Duplicate `app_id`/subdomain, or concurrent lifecycle lock already held |
-| `422 Unprocessable Entity` | Valid syntax, but failed `hub-app.yaml` validation, security restriction, or state transition |
-| `503 Service Unavailable` | Deployment agent, Docker Engine, or Caddy unreachable |
-
----
-
-## 6. Open Implementation Details
-
-- **OPEN IMPLEMENTATION DETAIL (IMP-API-01):** Exact opaque cursor encoding format (e.g., base64url `(sort_key, id)`), default `limit` (e.g., `50`), and max `limit` (e.g., `200`).
-- **OPEN IMPLEMENTATION DETAIL (IMP-API-02):** Canonical `type` URI prefix for RFC 9457 problem documents and exact machine-readable `code` enum registry.
-- **OPEN IMPLEMENTATION DETAIL (IMP-API-03):** SSE event names (`log`, `heartbeat`, `end`), heartbeat interval, and `Last-Event-ID` resume semantics.

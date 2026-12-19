@@ -16,3 +16,14 @@ This directory tracks architectural decisions for **Lovshik Hub**.
 | [ADR-008](adr-008-compose-project-isolation.md) | Docker Compose Project-Per-Application Isolation & Lifecycle Model | **ACCEPTED** | Isolation & Lifecycle |
 | [ADR-009](adr-009-security-rbac-docker-boundary.md) | Control Plane Authentication, Restricted Execution Agent, and Secrets Boundary | **ACCEPTED** | Security |
 | [ADR-010](adr-010-backup-restore-migration.md) | Two-Layer Backup (`Restic`), Restore, and Server Migration Strategy | **ACCEPTED** | Backup & Migration |
+
+---
+
+## Historical Clarification (`ADR-005`)
+
+[ADR-005](adr-005-caddy-reverse-proxy.md) is preserved verbatim as a historical Milestone 0 decision record. Its *Negative / Trade-offs* section references two items originally tagged as `OPEN DECISION` (`SYS-03` and `ARC-02`), both of which have since been resolved by the project owner:
+
+- **`SYS-03` (Caddy Route Synchronization):** Resolved by the accepted approach of generating validated `Caddyfile` configuration snippets and reloading Caddy through its local administrative mechanism, documented in [ADR-008](adr-008-compose-project-isolation.md) and [system-architecture.md](../architecture/system-architecture.md).
+- **`ARC-02` (Non-HTTP TCP/UDP Ports):** Resolved by the accepted model supporting explicitly declared TCP/UDP ports where host-port exposure requires owner-approved configuration while keeping Caddy HTTP/HTTPS routing separate, documented in [ADR-007](adr-007-declarative-app-manifest.md) and [application-registration-contract.md](../architecture/application-registration-contract.md).
+
+Accordingly, the original `OPEN DECISION` references inside [ADR-005](adr-005-caddy-reverse-proxy.md) are **historical and superseded**.

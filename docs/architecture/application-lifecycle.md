@@ -2,7 +2,7 @@
 
 > **Document Status:** Milestone 0 (Reviewed & Updated Baseline — `LC-01`, `LC-02`, `LC-03`, `SYS-02` ACCEPTED)  
 > **Last Updated:** 2026-12-19  
-> **Implementation Note:** Lifecycle execution via Docker is **excluded from M1** and scheduled for M3 (`implementation-roadmap.md`).
+> **Implementation Note:** Docker lifecycle execution is **excluded from M1** and scheduled for M3 (`implementation-roadmap.md`). M1 tracks initial `REGISTERED` state and non-destructive unregistration only.
 
 ---
 
@@ -14,8 +14,8 @@ Lovshik Hub tracks two distinct state dimensions per registered application in S
 2. **Actual State (`actual_state`):** Observed runtime state reported from Docker SDK inspection (`SYS-02 — ACCEPTED`) and healthcheck verification (`REGISTERED`, `DEPLOYING`, `RUNNING_HEALTHY`, `DEGRADED`, `STOPPED`, `FAILED`, `UNKNOWN`).
 
 ### Reconciliation Principle
-- Background inspection compares `desired_state` against `actual_state`.
-- Hub never silently mutates `desired_state` on container failure; unexpected crashes transition `actual_state` to `DEGRADED` or `FAILED` and emit audit/alert events.
+- Background inspection (M3+) compares `desired_state` against `actual_state`.
+- Hub never silently mutates `desired_state` on container failure; unexpected crashes transition `actual_state` to `DEGRADED` or `FAILED` and emit audit events.
 
 ---
 
@@ -23,11 +23,11 @@ Lovshik Hub tracks two distinct state dimensions per registered application in S
 
 ```text
                     +------------------+
-         register   |                  |  unregister (preserves volumes)
+         register   |                  |  unregister (non-destructive)
       ------------->|    REGISTERED    |-----------------------------> [Unregistered]
                     |                  |
                     +--------+---------+
-                             | deploy / start
+                             | deploy / start (M3+)
                              v
                     +------------------+
                     |    DEPLOYING     |<--------------------+
@@ -46,8 +46,9 @@ Lovshik Hub tracks two distinct state dimensions per registered application in S
       |  DEGRADED   |  |     STOPPED      |-----+
       +-------------+  +---+--------------+
                 |          ^      |
-                +----------+      | unregister / purge (LC-03)
-                   stop           v
+                +----------+      | unregister (preserves data) /
+                   stop           | explicit purge (separate confirmation)
+                                  v
                            [Unregistered / Purged]
 ```
 
@@ -65,13 +66,13 @@ Lovshik Hub tracks two distinct state dimensions per registered application in S
 
 ---
 
-## 3. Allowed Transitions & Unregister vs. Purge (`LC-03 — ACCEPTED`)
+## 3. Allowed Transitions & Unregister vs. Purge Safeguards (`LC-03 — ACCEPTED`)
 
 | From State | Action / Event | To State | Preconditions / Guardrails |
 | :--- | :--- | :--- | :--- |
-| *(none)* | `register` | `REGISTERED` | Valid `hub-app.yaml` + `compose.yaml`; unique `app.id`; audit event recorded. |
-| `REGISTERED` | `deploy` | `DEPLOYING` | Required `SOPS` secrets present; source ref or OCI digest specified; per-app lock acquired. |
-| `REGISTERED` | `unregister` | *(removed)* | Removes Hub registration only; no data destroyed. |
+| *(none)* | `register` | `REGISTERED` | Static `hub-app.yaml` + `compose.yaml` check passes; unique `app.id`; audit event recorded. |
+| `REGISTERED` | `deploy` | `DEPLOYING` | Required `SOPS` secrets present; source ref or OCI digest specified; per-app lock acquired (M3+). |
+| `REGISTERED` | `unregister` | *(removed)* | Non-destructive removal of Hub registration record only; audit event recorded. |
 | `DEPLOYING` | `healthcheck_pass` | `RUNNING_HEALTHY` | Healthchecks pass; if routing enabled, Caddy snippet validated & reloaded (`SYS-03`). |
 | `DEPLOYING` | `deploy_error` / `healthcheck_timeout` | `FAILED` | Deployment halts in `FAILED` (`LC-01`); logs captured; audit event recorded. |
 | `RUNNING_HEALTHY` | `healthcheck_fail` | `DEGRADED` | Consecutive health failures exceed threshold. |
@@ -80,17 +81,20 @@ Lovshik Hub tracks two distinct state dimensions per registered application in S
 | `DEGRADED` | `healthcheck_pass` | `RUNNING_HEALTHY` | Recovery observed via Docker SDK inspection. |
 | `DEGRADED` | `stop` / `rollback` | `STOPPED` / `DEPLOYING` | Explicit operator action. |
 | `STOPPED` | `start` / `deploy` | `DEPLOYING` | Secrets and stack configuration verified. |
-| `STOPPED` | `unregister` | *(removed)* | Removes Hub registration & Caddy route; **persistent volumes preserved (`LC-03`)**. |
-| `STOPPED` | `purge` | *(removed)* | **Separate explicit confirmation required**; destroys associated containers, networks, and persistent volumes (`LC-03`). |
+| `STOPPED` | `unregister` | *(removed)* | Non-destructive: removes Hub registration & Caddy route; **persistent volumes preserved (`LC-03`)**. |
+| `STOPPED` | `purge` | *(removed)* | Separate destructive operation (`M3+`): requires explicit confirmation, separate admin authorization, and separate audit event. |
 | `FAILED` | `deploy` / `rollback` | `DEPLOYING` | **Explicit operator action required (`LC-01`)**; no automatic rollback. |
 | `FAILED` | `stop` | `STOPPED` | Stops failed containers while preserving persistent volumes. |
 
-### Unregister vs. Purge Distinction (`LC-03 — ACCEPTED`)
-- **Unregister (`DELETE /api/v1/apps/{app_id}`):** Removes Lovshik Hub management registration and routing metadata **without automatically destroying persistent volumes or application data**. Requires the app to be stopped (or unregistered from `REGISTERED`).
-- **Purge (`POST /api/v1/apps/{app_id}/purge`):** Explicitly removes associated Docker resources (containers, networks, images, and persistent volumes) **only after a separate explicit confirmation**. Both actions emit audit events.
+### Unregister vs. Purge Safeguards (`LC-03 — ACCEPTED`)
+1. **Unregister is strictly non-destructive:** `DELETE /api/v1/apps/{app_id}` removes Lovshik Hub management registration and routing metadata **without destroying persistent volumes or application data**. Active/running apps (`RUNNING_HEALTHY`, `DEPLOYING`, `DEGRADED`) must be stopped before unregistering (`409 Conflict` otherwise).
+2. **Purge is a separate destructive operation:** `POST /api/v1/apps/{app_id}/purge` (M3+) is completely distinct from unregistration and removes associated Docker containers, networks, and persistent volumes.
+3. **Explicit confirmation required:** Purge requests without a valid explicit confirmation payload (e.g., matching `app_id` and confirmation flag/token) MUST be rejected (`422 Unprocessable Entity`, `code: "PURGE_CONFIRMATION_REQUIRED"`).
+4. **Separately authorized and audited:** Purge requires `admin` authorization and emits a dedicated `app.purge` audit event recording the actor and destroyed resources.
+5. **No implicit chaining:** The API MUST NEVER implicitly invoke `purge` from `unregister`.
 
 ### Concurrency Locking
-- Only **one** mutating lifecycle operation (`deploy`, `start`, `stop`, `restart`, `rollback`, `purge`) may execute per `app.id` at a time. Concurrent requests receive `409 Conflict`.
+- Only **one** mutating lifecycle operation (`deploy`, `start`, `stop`, `restart`, `rollback`, `purge`) may execute per `app.id` at a time. Concurrent requests receive `409 Conflict` (`code: "STATE_OR_LOCK_CONFLICT"`).
 
 ---
 
@@ -101,7 +105,7 @@ Lovshik Hub tracks two distinct state dimensions per registered application in S
    - If health checks fail during deployment, deployment **halts in the `FAILED` state**.
    - **Automatic rollback is NOT performed.** Rollback requires explicit operator action so operators can inspect failure logs and verify database migration safety before reverting.
 3. **Agent / Docker Unavailability:**
-   - Hub marks `actual_state = UNKNOWN`, refuses mutating lifecycle calls with RFC 9457 `503 Service Unavailable`, and preserves `desired_state`.
+   - Hub marks `actual_state = UNKNOWN`, refuses mutating lifecycle calls with RFC 9457 `503 Service Unavailable` (`code: "AGENT_UNAVAILABLE"`), and preserves `desired_state`.
 
 ---
 
@@ -120,9 +124,9 @@ Every deployment record in SQLite MUST permanently capture:
 
 ### 5.3 Structured Execution Boundary (`SEC-04 — ACCEPTED`, Mandatory Rules 4–7)
 - The Hub API never invokes arbitrary shell commands or Docker directly.
-- It sends a **validated structured operation** (e.g., `deploy_app(app_id, deployment_id, compose_paths, env_bundle_ref)`) over the local-only Unix socket to the deployment execution agent, which executes `docker compose` CLI with fixed argument templates.
+- It sends a **validated structured operation** over the local-only Unix socket to the deployment execution agent, which executes `docker compose` CLI with fixed argument templates (`shell=False`).
 
-### 5.4 Open Implementation Details
-- **OPEN IMPLEMENTATION DETAIL (IMP-LC-01):** Default health-check polling interval and maximum startup wait timeout before transitioning `DEPLOYING -> FAILED` (`LC-01`).
-- **OPEN IMPLEMENTATION DETAIL (IMP-LC-02):** Exact two-step confirmation payload/token mechanism required for `purge` (`LC-03`).
-- **OPEN IMPLEMENTATION DETAIL (IMP-LC-03):** Number of prior local Docker image tags retained per app for explicit operator rollbacks.
+### 5.4 Open Implementation Details (Post-M1)
+- **OPEN IMPLEMENTATION DETAIL (IMP-LC-01 — M3):** Default health-check polling interval and maximum startup wait timeout before transitioning `DEPLOYING -> FAILED` (`LC-01`).
+- **OPEN IMPLEMENTATION DETAIL (IMP-LC-02 — M3):** Exact explicit confirmation payload/token schema required for `POST /api/v1/apps/{app_id}/purge` (`LC-03`).
+- **OPEN IMPLEMENTATION DETAIL (IMP-LC-03 — M3):** Number of prior local Docker image tags retained per app for explicit operator rollbacks.

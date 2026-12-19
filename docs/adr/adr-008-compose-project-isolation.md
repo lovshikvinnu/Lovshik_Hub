@@ -20,7 +20,9 @@ Run each registered application as an **isolated Docker Compose v2 project (`lov
 4. **Failure & Cutover Policy (`LC-01`, `LC-02 — ACCEPTED`):**
    - Failed health checks halt deployment in **`FAILED`** state; rollback requires **explicit operator action**.
    - **Brief downtime is acceptable in Phase 1**; blue/green deployments are deferred.
-5. **Data Preservation (`LC-03 — ACCEPTED`):** Persistent volumes are preserved on **Unregister**; destroying resources/data requires a separate **Purge** action with explicit confirmation.
+5. **Unregister vs. Purge Safeguards (`LC-03 — ACCEPTED`):**
+   - **Unregister** is strictly non-destructive (removes Hub registration metadata only; preserves persistent volumes and app data).
+   - **Purge** is a separate destructive operation requiring explicit confirmation, separate authorization, and separate auditing. Unregister never implicitly invokes purge.
 6. **Deployment Provenance:** Deployment history records source revision or image digest, manifest version, and relevant deployment configuration.
 
 ## Consequences
@@ -33,6 +35,6 @@ Run each registered application as an **isolated Docker Compose v2 project (`lov
 ### Negative / Trade-offs
 - Phase 1 container recreation incurs brief service interruption during redeploys (deferred until blue/green phase).
 
-## Open Implementation Details
-- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-02 / IMP-SYS-03):** Exact Compose subprocess timeout/buffering handling and Caddy snippet reload invocation path.
-- **OPEN IMPLEMENTATION DETAIL (IMP-LC-01 / IMP-LC-02 / IMP-LC-03):** Health-check timeout ceiling, two-step confirmation payload for `Purge`, and retained rollback image count.
+## Open Implementation Details (Post-M1)
+- **OPEN IMPLEMENTATION DETAIL (IMP-SYS-02 / IMP-SYS-03 — M3):** Exact Compose subprocess timeout/buffering handling and Caddy snippet reload invocation path.
+- **OPEN IMPLEMENTATION DETAIL (IMP-LC-01 / IMP-LC-02 / IMP-LC-03 — M3):** Health-check timeout ceiling, explicit confirmation payload schema for `Purge`, and retained rollback image count.
