@@ -54,13 +54,12 @@ class RequestIDMiddleware:
             await self.app(scope, receive, send)
             return
 
-        incoming: str | None = None
-        for header_name, header_value in scope.get("headers", ()):
-            if header_name.lower() == b"x-request-id":
-                incoming = header_value.decode("latin-1")
-                break
-
-        request_id = resolve_request_id(incoming)
+        incoming_values = [
+            header_value.decode("latin-1")
+            for header_name, header_value in scope.get("headers", ())
+            if header_name.lower() == b"x-request-id"
+        ]
+        request_id = resolve_request_id(incoming_values[0]) if len(incoming_values) == 1 else generate_request_id()
         state = scope.setdefault("state", {})
         if isinstance(state, dict):
             state["request_id"] = request_id
@@ -68,7 +67,12 @@ class RequestIDMiddleware:
         token = _request_id_ctx.set(request_id)
 
         async def send_with_request_id(message: Message) -> None:
-            if message["type"] == "http.response.start":
+            if message["type"] in (
+                "http.response.start",
+                "websocket.accept",
+                "websocket.http.response.start",
+            ):
+                message.setdefault("headers", [])
                 headers = MutableHeaders(scope=message)
                 headers[REQUEST_ID_HEADER] = request_id
             await send(message)

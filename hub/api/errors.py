@@ -124,15 +124,63 @@ def build_problem_response(
     )
 
 
+_SAFE_HTTP_DETAILS: dict[int, str] = {
+    400: "Bad request.",
+    401: "Authentication required.",
+    403: "Access forbidden.",
+    404: "Requested resource was not found.",
+    405: "HTTP method not allowed.",
+    406: "Not acceptable.",
+    409: "Resource conflict.",
+    415: "Unsupported media type.",
+    422: "Request validation failed.",
+    429: "Too many requests.",
+    500: "An unexpected internal error occurred.",
+    503: "Service temporarily unavailable.",
+}
+
+_VALIDATION_TYPE_MESSAGES: dict[str, str] = {
+    "missing": "Field is required.",
+    "json_invalid": "Malformed JSON payload.",
+    "extra_forbidden": "Unknown field is not permitted.",
+    "int_parsing": "Must be a valid integer.",
+    "int_type": "Must be a valid integer.",
+    "float_parsing": "Must be a valid number.",
+    "float_type": "Must be a valid number.",
+    "bool_parsing": "Must be a valid boolean.",
+    "bool_type": "Must be a valid boolean.",
+    "string_type": "Must be a valid string.",
+    "string_too_short": "String is shorter than the minimum allowed length.",
+    "string_too_long": "String exceeds the maximum allowed length.",
+    "string_pattern_mismatch": "String does not match the required format.",
+    "greater_than": "Value is below the permitted minimum.",
+    "greater_than_equal": "Value is below the permitted minimum.",
+    "less_than": "Value exceeds the permitted maximum.",
+    "less_than_equal": "Value exceeds the permitted maximum.",
+    "literal_error": "Value is not one of the permitted choices.",
+    "enum": "Value is not one of the permitted choices.",
+    "list_type": "Must be a valid list.",
+    "dict_type": "Must be a valid object.",
+    "model_type": "Must be a valid object.",
+    "value_error": "Invalid value.",
+}
+
+
 def _format_validation_errors(exc: RequestValidationError) -> tuple[int, list[ErrorDetail]]:
     details: list[ErrorDetail] = []
     is_bad_request = False
     for err in exc.errors():
+        err_type = str(err.get("type", ""))
         loc = err.get("loc", ())
-        if err.get("type") == "json_invalid" or (loc and loc[0] in ("query", "path")):
+        if err_type == "json_invalid" or (loc and loc[0] in ("query", "path")):
             is_bad_request = True
-        field = ".".join(str(part) for part in loc) if loc else "request"
-        issue = str(err.get("msg", "Invalid value."))
+        if err_type == "json_invalid":
+            field = "body"
+        elif loc:
+            field = ".".join(str(part) for part in loc)
+        else:
+            field = "request"
+        issue = _VALIDATION_TYPE_MESSAGES.get(err_type, "Invalid value.")
         details.append(ErrorDetail(field=field, issue=issue))
     return (400 if is_bad_request else 422), details
 
@@ -187,7 +235,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         code, type_override, title_override = _map_http_exception(exc.status_code)
-        detail = exc.detail if isinstance(exc.detail, str) and exc.detail else "HTTP error."
+        detail = _SAFE_HTTP_DETAILS.get(exc.status_code, "Request could not be processed.")
         return build_problem_response(
             request,
             code=code,

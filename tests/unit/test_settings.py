@@ -2,24 +2,42 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, field_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from hub.api.errors import (
     ERROR_REGISTRY,
     PROBLEM_MEDIA_TYPE,
     ErrorCode,
     HubAPIError,
+    _format_validation_errors,
     register_exception_handlers,
 )
 from hub.api.middleware import RequestIDMiddleware, get_request_id
 from hub.config.settings import Settings
 from hub.schemas.common import ErrorDetail, ProblemDetails
+
+
+class _EchoPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    count: int
+    secret_note: str | None = None
+
+    @field_validator("secret_note")
+    @classmethod
+    def _reject_banned(cls, value: str | None) -> str | None:
+        if value == "TRIGGER_SENSITIVE_VALIDATOR":
+            raise ValueError("secret_note leaked submitted value: TRIGGER_SENSITIVE_VALIDATOR")
+        return value
 
 
 def test_settings_secure_defaults() -> None:
@@ -93,9 +111,6 @@ def _build_test_app() -> FastAPI:
     app.add_middleware(RequestIDMiddleware)
     register_exception_handlers(app)
 
-    class EchoPayload(BaseModel):
-        count: int
-
     @app.get("/ok")
     def ok_route() -> dict[str, str | None]:
         return {"request_id": get_request_id()}
@@ -105,8 +120,16 @@ def _build_test_app() -> FastAPI:
         return {"limit": limit}
 
     @app.post("/echo")
-    def echo_route(payload: EchoPayload) -> dict[str, int]:
+    def echo_route(payload: _EchoPayload) -> dict[str, int]:
         return {"count": payload.count}
+
+    @app.get("/sensitive-http-error")
+    def sensitive_http_error_route() -> None:
+        raise StarletteHTTPException(
+            status_code=401,
+            detail="SQLite DB failure at /var/lib/lovshik/hub.db for user=admin",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     @app.get("/domain-error")
     def domain_error_route() -> None:
@@ -119,6 +142,17 @@ def _build_test_app() -> FastAPI:
     @app.get("/boom")
     def crash_route() -> None:
         raise RuntimeError("sensitive internal trace")
+
+    @app.websocket("/ws")
+    async def ws_route(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_json(
+            {
+                "state_request_id": getattr(websocket.state, "request_id", None),
+                "ctx_request_id": get_request_id(),
+            }
+        )
+        await websocket.close()
 
     return app
 
@@ -202,6 +236,129 @@ def test_rfc9457_error_responses_and_request_id_propagation() -> None:
     assert body_500["code"] == "INTERNAL_ERROR"
     assert body_500["request_id"] == "trace-500"
     assert "sensitive internal trace" not in res_500.text
+    assert get_request_id() is None
+
+
+def test_http_exception_suppresses_sensitive_detail_and_preserves_headers() -> None:
+    client = TestClient(_build_test_app(), base_url="https://testserver")
+
+    # 401 with sensitive internal detail + WWW-Authenticate header
+    res_401 = client.get("/sensitive-http-error", headers={"X-Request-ID": "trace-401"})
+    assert res_401.status_code == 401
+    assert res_401.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
+    assert res_401.headers["WWW-Authenticate"] == "Bearer"
+    assert res_401.headers["X-Request-ID"] == "trace-401"
+    body = res_401.json()
+    assert body["detail"] == "Authentication required."
+    assert body["code"] == "AUTH_REQUIRED"
+    assert body["request_id"] == "trace-401"
+    assert "/var/lib/lovshik/hub.db" not in res_401.text
+    assert "SQLite" not in res_401.text
+
+    # 405 Method Not Allowed preserves Allow header with safe detail
+    res_405 = client.post("/ok", headers={"X-Request-ID": "trace-405"})
+    assert res_405.status_code == 405
+    assert "Allow" in res_405.headers
+    assert res_405.headers["X-Request-ID"] == "trace-405"
+    assert res_405.json()["detail"] == "HTTP method not allowed."
+
+
+def test_validation_errors_do_not_expose_submitted_values_or_raw_msgs() -> None:
+    client = TestClient(_build_test_app(), base_url="https://testserver")
+
+    # Custom validator message containing sensitive submitted value must not leak
+    res_custom = client.post(
+        "/echo",
+        json={"count": 1, "secret_note": "TRIGGER_SENSITIVE_VALIDATOR"},
+        headers={"X-Request-ID": "trace-val-1"},
+    )
+    assert res_custom.status_code == 422
+    assert res_custom.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
+    assert "TRIGGER_SENSITIVE_VALIDATOR" not in res_custom.text
+    assert "secret_note leaked" not in res_custom.text
+    body_custom = res_custom.json()
+    assert body_custom["errors"] == [{"field": "body.secret_note", "issue": "Invalid value."}]
+
+    # Type mismatch & extra forbidden field omit submitted input values
+    res_types = client.post(
+        "/echo",
+        json={"count": "SENSITIVE_BAD_INT", "unexpected_secret": "SECRET_XYZ"},
+        headers={"X-Request-ID": "trace-val-2"},
+    )
+    assert res_types.status_code == 422
+    assert "SENSITIVE_BAD_INT" not in res_types.text
+    assert "SECRET_XYZ" not in res_types.text
+    assert res_types.json()["errors"] == [
+        {"field": "body.count", "issue": "Must be a valid integer."},
+        {"field": "body.unexpected_secret", "issue": "Unknown field is not permitted."},
+    ]
+
+
+def test_duplicate_request_id_headers_rejected_and_regenerated() -> None:
+    client = TestClient(_build_test_app(), base_url="https://testserver")
+    res = client.get(
+        "/ok",
+        headers=[("X-Request-ID", "valid-first"), ("X-Request-ID", "valid-second")],
+    )
+    assert res.status_code == 200
+    returned_id = res.headers["X-Request-ID"]
+    assert returned_id not in ("valid-first", "valid-second")
+    assert returned_id.startswith("req_")
+    assert res.json()["request_id"] == returned_id
+    assert get_request_id() is None
+
+
+def test_websocket_request_id_propagation_and_cleanup() -> None:
+    client = TestClient(_build_test_app(), base_url="https://testserver")
+
+    with client.websocket_connect("/ws", headers={"X-Request-ID": "ws-trace-1"}) as ws:
+        payload = ws.receive_json()
+        assert payload["state_request_id"] == "ws-trace-1"
+        assert payload["ctx_request_id"] == "ws-trace-1"
+    assert get_request_id() is None
+
+    # Duplicate X-Request-ID headers on a WebSocket ASGI scope trigger fresh ID generation
+    sent_messages: list[dict[str, object]] = []
+    observed_ctx: dict[str, str | None] = {}
+
+    async def dummy_ws_app(scope: dict[str, object], receive: object, send: object) -> None:
+        observed_ctx["state"] = scope["state"]["request_id"]  # type: ignore[index]
+        observed_ctx["ctx"] = get_request_id()
+        await send({"type": "websocket.accept"})  # type: ignore[operator]
+
+    async def dummy_receive() -> dict[str, object]:
+        return {"type": "websocket.connect"}
+
+    async def capture_send(message: dict[str, object]) -> None:
+        sent_messages.append(message)
+
+    middleware = RequestIDMiddleware(dummy_ws_app)
+    ws_scope = {
+        "type": "websocket",
+        "headers": [(b"x-request-id", b"dup-ws-1"), (b"x-request-id", b"dup-ws-2")],
+    }
+    asyncio.run(middleware(ws_scope, dummy_receive, capture_send))  # type: ignore[arg-type]
+
+    assert observed_ctx["state"] is not None and observed_ctx["state"].startswith("req_")
+    assert observed_ctx["ctx"] == observed_ctx["state"]
+    assert dict(sent_messages[0]["headers"])[b"x-request-id"] == observed_ctx["state"].encode("latin-1")  # type: ignore[arg-type]
+    assert get_request_id() is None
+
+
+def test_unknown_validation_error_type_gets_generic_safe_message() -> None:
+    exc = RequestValidationError(
+        [
+            {
+                "type": "custom_unknown_error_type",
+                "loc": ("body", "token"),
+                "msg": "leaked internal detail SECRET_ABC",
+                "input": "SECRET_ABC",
+            }
+        ]
+    )
+    status_code, details = _format_validation_errors(exc)
+    assert status_code == 422
+    assert details == [ErrorDetail(field="body.token", issue="Invalid value.")]
 
 
 def test_error_registry_completeness() -> None:
