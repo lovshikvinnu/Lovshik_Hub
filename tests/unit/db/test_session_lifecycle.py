@@ -10,7 +10,8 @@ from unittest.mock import MagicMock
 from alembic import command
 from alembic.config import Config
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session as SqlAlchemySession
 
 from hub.db import (
@@ -189,3 +190,55 @@ def test_lazy_initialization_reconfiguration_and_reset(
     finally:
         reset_session_factory()
         ext_engine.dispose()
+
+
+def test_configure_with_database_url_owns_engine_and_reset_disposes_it(
+    migrated_db_path: Path,
+) -> None:
+    factory = configure_session_factory(database_url=f"sqlite:///{migrated_db_path}")
+    active_factory = get_session_factory()
+    assert active_factory is factory
+
+    owned_engine = active_factory.kw.get("bind")
+    assert isinstance(owned_engine, Engine)
+
+    pool_before = owned_engine.pool
+    closed_connections: list[object] = []
+    event.listen(
+        pool_before,
+        "close",
+        lambda dbapi_conn, _record: closed_connections.append(dbapi_conn),
+    )
+
+    with active_factory() as db:
+        assert db.execute(select(1)).scalar_one() == 1
+    assert pool_before.checkedin() == 1
+
+    reset_session_factory()
+
+    assert owned_engine.pool is not pool_before
+    assert pool_before.checkedin() == 0
+    assert len(closed_connections) == 1
+
+    # Caller-owned engines remain untouched by reset_session_factory()
+    caller_engine = create_db_engine(f"sqlite:///{migrated_db_path}")
+    try:
+        caller_pool = caller_engine.pool
+        caller_closed: list[object] = []
+        event.listen(
+            caller_pool,
+            "close",
+            lambda dbapi_conn, _record: caller_closed.append(dbapi_conn),
+        )
+        with caller_engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT 1").scalar() == 1
+
+        configure_session_factory(engine=caller_engine)
+        reset_session_factory()
+
+        assert caller_engine.pool is caller_pool
+        assert len(caller_closed) == 0
+        with caller_engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT 1").scalar() == 1
+    finally:
+        caller_engine.dispose()
