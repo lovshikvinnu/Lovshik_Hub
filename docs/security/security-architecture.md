@@ -149,4 +149,33 @@ Every privileged and state-mutating administrative operation MUST produce an imm
 
 ### Audit Integrity Rules
 - Audit records are append-only via the API (no `PUT`/`PATCH`/`DELETE` endpoints on audit events).
+- Protected at both the ORM layer (`hub/db/guards.py` `before_flush` guard) and the SQLite database layer (`trg_audit_events_prevent_update`, `trg_audit_events_prevent_delete`, and per-connection `PRAGMA recursive_triggers=ON`).
 - Included in Layer 1 Hub backups (`BKP-01`, `ADR-010`).
+
+### Audit Writer Service & Responsibilities (`hub/audit/`)
+- Validates required fields (`action`, `target_type`, `target_id`), `AuditOutcome` (`success`, `failure`, `denied`), and `AuditActorType` (`admin`, `user`, `api_token`, `cli`, `system`, `anonymous`).
+- Enforces the actor consistency invariant: `actor_id` MUST be `NULL` when `actor_type == 'anonymous'` and non-empty (`<= 64` chars) for all other actor types.
+- Generates UUIDv4 event IDs (`id`), timezone-aware UTC timestamps (`created_at`), and resolves HTTP correlation `request_id` from request context when omitted (CLI events may pass `request_id=None` and `source_ip=None` without fabricating IP addresses).
+- Keeps audit-writing logic separate from ORM model definitions and never creates tables, migrations, or API endpoints.
+
+### Transaction Ownership & Calling Sequences
+1. **Successful Operations (`record_event`):**
+   - The caller owns the business transaction (`OrmSession`).
+   - Caller performs business mutations on `session`, calls `record_event(session, ..., outcome="success")`, and then explicitly calls `session.commit()`.
+   - `record_event()` only stages (`session.add(event)`) the validated `AuditEvent` onto the caller's existing session; it **never** commits, rolls back, or closes `session`.
+   - Business state changes and the audit record succeed or roll back atomically together.
+2. **Failed or Denied Operations (`record_failure_event`):**
+   - If a business transaction failed or must be aborted, the caller **must first roll back** its business `OrmSession` (`session.rollback()`).
+   - Caller then invokes `record_failure_event(..., outcome="failure" | "denied")`.
+   - `record_failure_event()` opens a separate, short-lived `OrmSession` from the configured `session_factory` (`hub.db.session.get_session_factory()` by default), writes and commits the audit record in its own independent transaction, rolls back that audit session on error, and closes it in `finally`.
+   - It never reuses a failed business session and never silently alters the transaction state of the caller's original session.
+
+### Metadata Sanitization & Deterministic Serialization (`hub/audit/sanitizer.py`)
+- Rejects non-mapping top-level `details` payloads and non-string mapping keys (`AuditValidationError`).
+- Redacts values to `"[REDACTED]"` for sensitive keys (including passwords, password hashes, session tokens/hashes, CSRF tokens/hashes, API tokens/keys, credentials, private/age/signing keys, authorization headers, cookies, environment variable maps, database URLs, and tracebacks) and for sensitive string patterns (PEM private keys, `AGE-SECRET-KEY-`, Argon2/bcrypt hashes, Bearer/Basic/Cookie headers, credentialed URLs, database connection URLs, exception tracebacks, and host filesystem paths).
+- Replaces unsupported object types (including arbitrary class instances, `Exception` objects, `bytes`, `Path`, non-finite floats) with `"[UNSUPPORTED]"` without invoking `str()`/`repr()` fallbacks; bounds nesting depth (`max_depth = 16`) and breaks cycles with `"[TRUNCATED]"`.
+- Serializes sanitized mappings deterministically with `json.dumps(..., sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))`.
+
+### Audit Error Handling
+- Invalid inputs or metadata contract violations raise `AuditValidationError` before any database session is opened or mutated.
+- Database persistence errors during independent failure/denied recording are rolled back on the audit session, logged server-side, and raised as `AuditPersistenceError` so callers never falsely treat an unpersisted failure event as recorded.
