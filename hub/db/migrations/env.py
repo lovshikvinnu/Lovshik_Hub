@@ -103,7 +103,10 @@ def run_migrations_online() -> None:
 
 
 def _execute_in_alembic_context() -> None:
-    cfg = getattr(context, "config", None)
+    try:
+        cfg = context.config
+    except (AttributeError, NameError):
+        return
     if cfg is None:
         return
 
