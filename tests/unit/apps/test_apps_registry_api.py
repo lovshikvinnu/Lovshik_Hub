@@ -650,7 +650,50 @@ def test_integrity_error_classification_for_app_id_subdomain_and_unrelated_const
 ) -> None:
     client, csrf = admin_client
 
-    # 1. Active subdomain uniqueness race via real SQLite partial unique index uq_apps_active_subdomain.
+    # 1. Active app_id uniqueness race via real SQLite partial unique index uq_apps_active_app_id
+    #    (distinct subdomains ensure only uq_apps_active_app_id triggers).
+    orig_add = OrmSession.add
+    id_race_injected = False
+
+    def _id_race_add(session_self: OrmSession, instance: object, *args: object, **kwargs: object) -> None:
+        nonlocal id_race_injected
+        if not id_race_injected and isinstance(instance, App) and instance.app_id == "raced-id-app":
+            id_race_injected = True
+            with apps_session_factory() as other_db:
+                now = datetime.now(timezone.utc)
+                orig_add(
+                    other_db,
+                    App(
+                        app_id="raced-id-app",
+                        name="Competing App ID",
+                        description=None,
+                        source_type="git",
+                        source_url="https://github.com/example/raced-id-app.git",
+                        source_ref="main",
+                        manifest_version="1.0",
+                        manifest_yaml="schema_version: '1.0'",
+                        compose_yaml="services: {}",
+                        subdomain="other-free-sub",
+                        routing_enabled=False,
+                        desired_state=AppDesiredState.REGISTERED.value,
+                        actual_state=AppActualState.REGISTERED.value,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                )
+                other_db.commit()
+        orig_add(session_self, instance, *args, **kwargs)
+
+    with patch.object(OrmSession, "add", autospec=True, side_effect=_id_race_add):
+        r_id_race = client.post(
+            "/api/v1/apps",
+            headers=_csrf_headers(csrf, "req-id-race"),
+            json={"manifest_yaml": _git_manifest("raced-id-app", subdomain="raced-id-sub"), "compose_yaml": NAMED_VOLUME_COMPOSE},
+        )
+    assert r_id_race.status_code == 409
+    assert r_id_race.json()["code"] == ErrorCode.DUPLICATE_APP_ID.value
+
+    # 2. Active subdomain uniqueness race via real SQLite partial unique index uq_apps_active_subdomain.
     assert (
         client.post(
             "/api/v1/apps",
@@ -660,7 +703,6 @@ def test_integrity_error_classification_for_app_id_subdomain_and_unrelated_const
         == 201
     )
 
-    orig_add = OrmSession.add
     sub_race_injected = False
 
     def _sub_race_add(session_self: OrmSession, instance: object, *args: object, **kwargs: object) -> None:
@@ -695,13 +737,13 @@ def test_integrity_error_classification_for_app_id_subdomain_and_unrelated_const
     with patch.object(OrmSession, "add", autospec=True, side_effect=_sub_race_add):
         r_sub_race = client.post(
             "/api/v1/apps",
-            headers=_csrf_headers(csrf),
+            headers=_csrf_headers(csrf, "req-sub-race"),
             json={"manifest_yaml": _git_manifest("second-app", subdomain="race-sub"), "compose_yaml": NAMED_VOLUME_COMPOSE},
         )
     assert r_sub_race.status_code == 409
     assert r_sub_race.json()["code"] == ErrorCode.DUPLICATE_APP_ID.value
 
-    # 2. Unrelated IntegrityError (e.g. CHECK constraint failure) must NOT return 409 DUPLICATE_APP_ID.
+    # 3. Unrelated IntegrityError (e.g. CHECK constraint failure) must NOT return 409 DUPLICATE_APP_ID.
     client_raise = TestClient(client.app, base_url="https://testserver", raise_server_exceptions=False)
     for k, v in client.cookies.items():
         client_raise.cookies.set(k, v)
@@ -722,6 +764,10 @@ def test_integrity_error_classification_for_app_id_subdomain_and_unrelated_const
 
     with apps_session_factory() as db:
         assert db.scalars(select(App).where(App.app_id == "fourth-app")).first() is None
+        id_fail_ev = db.scalars(select(AuditEvent).where(AuditEvent.request_id == "req-id-race")).one()
+        assert '"duplicate_app_id"' in id_fail_ev.details_json
+        sub_fail_ev = db.scalars(select(AuditEvent).where(AuditEvent.request_id == "req-sub-race")).one()
+        assert '"duplicate_subdomain"' in sub_fail_ev.details_json
         fail_ev = db.scalars(
             select(AuditEvent).where(
                 AuditEvent.request_id == "req-check-fail",
@@ -816,6 +862,9 @@ def test_unexpected_mutation_failures_rollback_before_audit_and_preserve_excepti
                     op(db)
             assert "disk io error" in str(exc_info.value)
             assert call_order[:2] == ["rollback", "record_failure_event"], f"{action_name}: {call_order}"
+            # Bare re-raise preserves the original traceback frames through the mock call site.
+            tb_names = [frame.name for frame in exc_info.traceback]
+            assert "_record_unexpected_mutation_failure" not in tb_names
 
     # Verify DB state remained clean and 3 unexpected_failure audit events were persisted.
     with apps_session_factory() as db:

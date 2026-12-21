@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
-from typing import NoReturn
 
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
@@ -81,7 +80,7 @@ def _rollback_quietly(
         )
 
 
-def _handle_unexpected_mutation_failure(
+def _record_unexpected_mutation_failure(
     db: OrmSession,
     *,
     audit_session_factory: sessionmaker[OrmSession] | None,
@@ -90,9 +89,8 @@ def _handle_unexpected_mutation_failure(
     target_id: str,
     request_id: str | None,
     source_ip: str | None,
-    primary_exc: Exception,
-) -> NoReturn:
-    """Roll back ``db`` first, record a failure audit event, and preserve ``primary_exc``."""
+) -> None:
+    """Roll back ``db`` first and record an independent failure audit event before bare re-raise."""
     _rollback_quietly(db, action=action, request_id=request_id)
     _record_app_failure_audit(
         audit_session_factory=audit_session_factory,
@@ -106,7 +104,6 @@ def _handle_unexpected_mutation_failure(
             "error_code": ErrorCode.INTERNAL_ERROR.value,
         },
     )
-    raise primary_exc
 
 
 def _classify_duplicate_app_integrity_error(exc: IntegrityError) -> tuple[str, str] | None:
@@ -295,7 +292,7 @@ def register_app(
                 details={"reason": reason},
             )
             raise HubAPIError(ErrorCode.DUPLICATE_APP_ID, detail) from exc
-        _handle_unexpected_mutation_failure(
+        _record_unexpected_mutation_failure(
             db,
             audit_session_factory=audit_session_factory,
             actor_user=actor_user,
@@ -303,10 +300,10 @@ def register_app(
             target_id=app_id,
             request_id=request_id,
             source_ip=source_ip,
-            primary_exc=exc,
         )
-    except Exception as exc:
-        _handle_unexpected_mutation_failure(
+        raise
+    except Exception:
+        _record_unexpected_mutation_failure(
             db,
             audit_session_factory=audit_session_factory,
             actor_user=actor_user,
@@ -314,8 +311,8 @@ def register_app(
             target_id=app_id,
             request_id=request_id,
             source_ip=source_ip,
-            primary_exc=exc,
         )
+        raise
 
     db.refresh(app_row)
     return app_row
@@ -421,8 +418,8 @@ def update_app_metadata(
         db.commit()
     except HubAPIError:
         raise
-    except Exception as exc:
-        _handle_unexpected_mutation_failure(
+    except Exception:
+        _record_unexpected_mutation_failure(
             db,
             audit_session_factory=audit_session_factory,
             actor_user=actor_user,
@@ -430,8 +427,8 @@ def update_app_metadata(
             target_id=app_id,
             request_id=request_id,
             source_ip=source_ip,
-            primary_exc=exc,
         )
+        raise
 
     db.refresh(app_row)
     return app_row
@@ -512,8 +509,8 @@ def unregister_app(
         db.commit()
     except HubAPIError:
         raise
-    except Exception as exc:
-        _handle_unexpected_mutation_failure(
+    except Exception:
+        _record_unexpected_mutation_failure(
             db,
             audit_session_factory=audit_session_factory,
             actor_user=actor_user,
@@ -521,5 +518,5 @@ def unregister_app(
             target_id=app_id,
             request_id=request_id,
             source_ip=source_ip,
-            primary_exc=exc,
         )
+        raise
