@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+from typing import NoReturn
 
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
@@ -56,11 +57,80 @@ def _record_app_failure_audit(
             details=details,
         )
     except AuditCleanupError:
+        # Failure audit event was committed; never retry or duplicate it on close failure.
         logger.warning(
             "App failure audit event was committed, but audit session cleanup failed (action=%s, request_id=%s).",
             action,
             request_id,
         )
+
+
+def _rollback_quietly(
+    db: OrmSession,
+    *,
+    action: str,
+    request_id: str | None,
+) -> None:
+    try:
+        db.rollback()
+    except Exception:
+        logger.exception(
+            "Failed to roll back business session after mutation error (action=%s, request_id=%s).",
+            action,
+            request_id,
+        )
+
+
+def _handle_unexpected_mutation_failure(
+    db: OrmSession,
+    *,
+    audit_session_factory: sessionmaker[OrmSession] | None,
+    actor_user: User,
+    action: str,
+    target_id: str,
+    request_id: str | None,
+    source_ip: str | None,
+    primary_exc: Exception,
+) -> NoReturn:
+    """Roll back ``db`` first, record a failure audit event, and preserve ``primary_exc``."""
+    _rollback_quietly(db, action=action, request_id=request_id)
+    _record_app_failure_audit(
+        audit_session_factory=audit_session_factory,
+        actor_user=actor_user,
+        action=action,
+        target_id=target_id,
+        request_id=request_id,
+        source_ip=source_ip,
+        details={
+            "reason": "unexpected_failure",
+            "error_code": ErrorCode.INTERNAL_ERROR.value,
+        },
+    )
+    raise primary_exc
+
+
+def _classify_duplicate_app_integrity_error(exc: IntegrityError) -> tuple[str, str] | None:
+    """Return ``(reason, detail)`` only for active app_id/subdomain uniqueness violations."""
+    parts: list[str] = []
+    if exc.orig is not None:
+        parts.append(str(exc.orig))
+    parts.append(str(exc))
+    combined = " ".join(parts).lower()
+
+    if "unique constraint failed" not in combined and "uq_apps_active_" not in combined:
+        return None
+
+    if "apps.app_id" in combined or "uq_apps_active_app_id" in combined:
+        return (
+            "duplicate_app_id",
+            "An active application with this identifier already exists.",
+        )
+    if "apps.subdomain" in combined or "uq_apps_active_subdomain" in combined:
+        return (
+            "duplicate_subdomain",
+            "An active application already reserves this subdomain.",
+        )
+    return None
 
 
 def register_app(
@@ -82,7 +152,7 @@ def register_app(
             projects_root=settings.projects_root,
         )
     except RegistrationValidationError as exc:
-        db.rollback()
+        _rollback_quietly(db, action="app.register", request_id=request_id)
         if exc.code == ValidationErrorCode.INVALID_REQUEST and any(
             err.field == "projects_root" for err in exc.errors
         ):
@@ -128,31 +198,12 @@ def register_app(
         source_url = manifest.app.source.image
         source_ref = manifest.app.source.digest
 
-    existing_id = db.scalar(
-        select(App.id).where(App.app_id == app_id, App.unregistered_at.is_(None))
-    )
-    if existing_id is not None:
-        db.rollback()
-        _record_app_failure_audit(
-            audit_session_factory=audit_session_factory,
-            actor_user=actor_user,
-            action="app.register",
-            target_id=app_id,
-            request_id=request_id,
-            source_ip=source_ip,
-            details={"reason": "duplicate_app_id"},
+    try:
+        existing_id = db.scalar(
+            select(App.id).where(App.app_id == app_id, App.unregistered_at.is_(None))
         )
-        raise HubAPIError(
-            ErrorCode.DUPLICATE_APP_ID,
-            "An active application with this identifier already exists.",
-        )
-
-    if subdomain is not None:
-        existing_sub = db.scalar(
-            select(App.id).where(App.subdomain == subdomain, App.unregistered_at.is_(None))
-        )
-        if existing_sub is not None:
-            db.rollback()
+        if existing_id is not None:
+            _rollback_quietly(db, action="app.register", request_id=request_id)
             _record_app_failure_audit(
                 audit_session_factory=audit_session_factory,
                 actor_user=actor_user,
@@ -160,34 +211,53 @@ def register_app(
                 target_id=app_id,
                 request_id=request_id,
                 source_ip=source_ip,
-                details={"reason": "duplicate_subdomain"},
+                details={"reason": "duplicate_app_id"},
             )
             raise HubAPIError(
                 ErrorCode.DUPLICATE_APP_ID,
-                "An active application already reserves this subdomain.",
+                "An active application with this identifier already exists.",
             )
 
-    now = datetime.now(timezone.utc)
-    app_row = App(
-        app_id=app_id,
-        name=manifest.app.name,
-        description=manifest.app.description,
-        source_type=source_type,
-        source_url=source_url,
-        source_ref=source_ref,
-        manifest_version=manifest.schema_version,
-        manifest_yaml=manifest_yaml,
-        compose_yaml=compose_yaml,
-        subdomain=subdomain,
-        routing_enabled=False,
-        desired_state=AppDesiredState.REGISTERED.value,
-        actual_state=AppActualState.REGISTERED.value,
-        created_at=now,
-        updated_at=now,
-        unregistered_at=None,
-    )
+        if subdomain is not None:
+            existing_sub = db.scalar(
+                select(App.id).where(App.subdomain == subdomain, App.unregistered_at.is_(None))
+            )
+            if existing_sub is not None:
+                _rollback_quietly(db, action="app.register", request_id=request_id)
+                _record_app_failure_audit(
+                    audit_session_factory=audit_session_factory,
+                    actor_user=actor_user,
+                    action="app.register",
+                    target_id=app_id,
+                    request_id=request_id,
+                    source_ip=source_ip,
+                    details={"reason": "duplicate_subdomain"},
+                )
+                raise HubAPIError(
+                    ErrorCode.DUPLICATE_APP_ID,
+                    "An active application already reserves this subdomain.",
+                )
 
-    try:
+        now = datetime.now(timezone.utc)
+        app_row = App(
+            app_id=app_id,
+            name=manifest.app.name,
+            description=manifest.app.description,
+            source_type=source_type,
+            source_url=source_url,
+            source_ref=source_ref,
+            manifest_version=manifest.schema_version,
+            manifest_yaml=manifest_yaml,
+            compose_yaml=compose_yaml,
+            subdomain=subdomain,
+            routing_enabled=False,
+            desired_state=AppDesiredState.REGISTERED.value,
+            actual_state=AppActualState.REGISTERED.value,
+            created_at=now,
+            updated_at=now,
+            unregistered_at=None,
+        )
+
         db.add(app_row)
         db.flush()
         record_event(
@@ -208,28 +278,44 @@ def register_app(
             },
         )
         db.commit()
+    except HubAPIError:
+        raise
     except IntegrityError as exc:
-        db.rollback()
-        err_text = str(exc.orig).lower() if exc.orig is not None else ""
-        if "subdomain" in err_text:
-            reason = "duplicate_subdomain"
-            detail = "An active application already reserves this subdomain."
-        else:
-            reason = "duplicate_app_id"
-            detail = "An active application with this identifier already exists."
-        _record_app_failure_audit(
+        dup_info = _classify_duplicate_app_integrity_error(exc)
+        if dup_info is not None:
+            reason, detail = dup_info
+            _rollback_quietly(db, action="app.register", request_id=request_id)
+            _record_app_failure_audit(
+                audit_session_factory=audit_session_factory,
+                actor_user=actor_user,
+                action="app.register",
+                target_id=app_id,
+                request_id=request_id,
+                source_ip=source_ip,
+                details={"reason": reason},
+            )
+            raise HubAPIError(ErrorCode.DUPLICATE_APP_ID, detail) from exc
+        _handle_unexpected_mutation_failure(
+            db,
             audit_session_factory=audit_session_factory,
             actor_user=actor_user,
             action="app.register",
             target_id=app_id,
             request_id=request_id,
             source_ip=source_ip,
-            details={"reason": reason},
+            primary_exc=exc,
         )
-        raise HubAPIError(ErrorCode.DUPLICATE_APP_ID, detail) from exc
-    except Exception:
-        db.rollback()
-        raise
+    except Exception as exc:
+        _handle_unexpected_mutation_failure(
+            db,
+            audit_session_factory=audit_session_factory,
+            actor_user=actor_user,
+            action="app.register",
+            target_id=app_id,
+            request_id=request_id,
+            source_ip=source_ip,
+            primary_exc=exc,
+        )
 
     db.refresh(app_row)
     return app_row
@@ -291,35 +377,35 @@ def update_app_metadata(
     audit_session_factory: sessionmaker[OrmSession] | None = None,
 ) -> App:
     """Update M1-permitted registration metadata (name and/or description) atomically."""
-    app_row = db.scalars(
-        select(App).where(App.app_id == app_id, App.unregistered_at.is_(None))
-    ).first()
-    if app_row is None:
-        db.rollback()
-        _record_app_failure_audit(
-            audit_session_factory=audit_session_factory,
-            actor_user=actor_user,
-            action="app.update",
-            target_id=app_id,
-            request_id=request_id,
-            source_ip=source_ip,
-            details={"reason": "not_found"},
-        )
-        raise HubAPIError(
-            ErrorCode.RESOURCE_NOT_FOUND,
-            "Requested application was not found.",
-        )
-
-    updated_fields: list[str] = []
-    if "name" in payload.model_fields_set and payload.name is not None:
-        app_row.name = payload.name
-        updated_fields.append("name")
-    if "description" in payload.model_fields_set:
-        app_row.description = payload.description
-        updated_fields.append("description")
-    app_row.updated_at = datetime.now(timezone.utc)
-
     try:
+        app_row = db.scalars(
+            select(App).where(App.app_id == app_id, App.unregistered_at.is_(None))
+        ).first()
+        if app_row is None:
+            _rollback_quietly(db, action="app.update", request_id=request_id)
+            _record_app_failure_audit(
+                audit_session_factory=audit_session_factory,
+                actor_user=actor_user,
+                action="app.update",
+                target_id=app_id,
+                request_id=request_id,
+                source_ip=source_ip,
+                details={"reason": "not_found"},
+            )
+            raise HubAPIError(
+                ErrorCode.RESOURCE_NOT_FOUND,
+                "Requested application was not found.",
+            )
+
+        updated_fields: list[str] = []
+        if "name" in payload.model_fields_set and payload.name is not None:
+            app_row.name = payload.name
+            updated_fields.append("name")
+        if "description" in payload.model_fields_set:
+            app_row.description = payload.description
+            updated_fields.append("description")
+        app_row.updated_at = datetime.now(timezone.utc)
+
         record_event(
             db,
             actor_type=AuditActorType.ADMIN,
@@ -333,9 +419,19 @@ def update_app_metadata(
             details={"updated_fields": sorted(updated_fields)},
         )
         db.commit()
-    except Exception:
-        db.rollback()
+    except HubAPIError:
         raise
+    except Exception as exc:
+        _handle_unexpected_mutation_failure(
+            db,
+            audit_session_factory=audit_session_factory,
+            actor_user=actor_user,
+            action="app.update",
+            target_id=app_id,
+            request_id=request_id,
+            source_ip=source_ip,
+            primary_exc=exc,
+        )
 
     db.refresh(app_row)
     return app_row
@@ -351,53 +447,53 @@ def unregister_app(
     audit_session_factory: sessionmaker[OrmSession] | None = None,
 ) -> None:
     """Non-destructively unregister an application and record an atomic audit event."""
-    app_row = db.scalars(
-        select(App).where(App.app_id == app_id, App.unregistered_at.is_(None))
-    ).first()
-    if app_row is None:
-        db.rollback()
-        _record_app_failure_audit(
-            audit_session_factory=audit_session_factory,
-            actor_user=actor_user,
-            action="app.unregister",
-            target_id=app_id,
-            request_id=request_id,
-            source_ip=source_ip,
-            details={"reason": "not_found"},
-        )
-        raise HubAPIError(
-            ErrorCode.RESOURCE_NOT_FOUND,
-            "Requested application was not found.",
-        )
-
-    if app_row.actual_state not in _UNREGISTERABLE_ACTUAL_STATES:
-        db.rollback()
-        _record_app_failure_audit(
-            audit_session_factory=audit_session_factory,
-            actor_user=actor_user,
-            action="app.unregister",
-            target_id=app_row.app_id,
-            request_id=request_id,
-            source_ip=source_ip,
-            details={
-                "reason": "invalid_state",
-                "actual_state": app_row.actual_state,
-            },
-        )
-        raise HubAPIError(
-            ErrorCode.STATE_OR_LOCK_CONFLICT,
-            "Application must be in registered or stopped state before unregistering.",
-        )
-
-    previous_state = app_row.actual_state
-    now = datetime.now(timezone.utc)
-    app_row.desired_state = AppDesiredState.UNREGISTERED.value
-    app_row.actual_state = AppActualState.UNREGISTERED.value
-    app_row.routing_enabled = False
-    app_row.unregistered_at = now
-    app_row.updated_at = now
-
     try:
+        app_row = db.scalars(
+            select(App).where(App.app_id == app_id, App.unregistered_at.is_(None))
+        ).first()
+        if app_row is None:
+            _rollback_quietly(db, action="app.unregister", request_id=request_id)
+            _record_app_failure_audit(
+                audit_session_factory=audit_session_factory,
+                actor_user=actor_user,
+                action="app.unregister",
+                target_id=app_id,
+                request_id=request_id,
+                source_ip=source_ip,
+                details={"reason": "not_found"},
+            )
+            raise HubAPIError(
+                ErrorCode.RESOURCE_NOT_FOUND,
+                "Requested application was not found.",
+            )
+
+        if app_row.actual_state not in _UNREGISTERABLE_ACTUAL_STATES:
+            _rollback_quietly(db, action="app.unregister", request_id=request_id)
+            _record_app_failure_audit(
+                audit_session_factory=audit_session_factory,
+                actor_user=actor_user,
+                action="app.unregister",
+                target_id=app_row.app_id,
+                request_id=request_id,
+                source_ip=source_ip,
+                details={
+                    "reason": "invalid_state",
+                    "actual_state": app_row.actual_state,
+                },
+            )
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                "Application must be in registered or stopped state before unregistering.",
+            )
+
+        previous_state = app_row.actual_state
+        now = datetime.now(timezone.utc)
+        app_row.desired_state = AppDesiredState.UNREGISTERED.value
+        app_row.actual_state = AppActualState.UNREGISTERED.value
+        app_row.routing_enabled = False
+        app_row.unregistered_at = now
+        app_row.updated_at = now
+
         record_event(
             db,
             actor_type=AuditActorType.ADMIN,
@@ -414,6 +510,16 @@ def unregister_app(
             },
         )
         db.commit()
-    except Exception:
-        db.rollback()
+    except HubAPIError:
         raise
+    except Exception as exc:
+        _handle_unexpected_mutation_failure(
+            db,
+            audit_session_factory=audit_session_factory,
+            actor_user=actor_user,
+            action="app.unregister",
+            target_id=app_id,
+            request_id=request_id,
+            source_ip=source_ip,
+            primary_exc=exc,
+        )

@@ -13,15 +13,18 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from hub.api.errors import PROBLEM_MEDIA_TYPE, ErrorCode
 from hub.app import create_app
-from hub.audit.exceptions import AuditPersistenceError
+from hub.audit.exceptions import AuditCleanupError, AuditPersistenceError
+from hub.apps.service import register_app, unregister_app, update_app_metadata
 from hub.auth.service import bootstrap_admin
 from hub.config.settings import Settings
 from hub.db import OrmSession
 from hub.db.models import App, AppActualState, AppDesiredState, AuditEvent, AuditOutcome, User
+from hub.schemas.apps import AppUpdateRequest
 
 
 def _git_manifest(
@@ -639,3 +642,257 @@ def test_apps_endpoints_require_auth_csrf_and_admin_role(
     deactivated = anon.get("/api/v1/apps")
     assert deactivated.status_code == 401
     assert deactivated.json()["code"] == ErrorCode.AUTH_REQUIRED.value
+
+
+def test_integrity_error_classification_for_app_id_subdomain_and_unrelated_constraints(
+    admin_client: tuple[TestClient, str],
+    apps_session_factory: sessionmaker[OrmSession],
+) -> None:
+    client, csrf = admin_client
+
+    # 1. Active subdomain uniqueness race via real SQLite partial unique index uq_apps_active_subdomain.
+    assert (
+        client.post(
+            "/api/v1/apps",
+            headers=_csrf_headers(csrf),
+            json={"manifest_yaml": _git_manifest("first-app", subdomain="taken-sub"), "compose_yaml": NAMED_VOLUME_COMPOSE},
+        ).status_code
+        == 201
+    )
+
+    orig_add = OrmSession.add
+    sub_race_injected = False
+
+    def _sub_race_add(session_self: OrmSession, instance: object, *args: object, **kwargs: object) -> None:
+        nonlocal sub_race_injected
+        if not sub_race_injected and isinstance(instance, App) and instance.app_id == "second-app":
+            sub_race_injected = True
+            with apps_session_factory() as other_db:
+                now = datetime.now(timezone.utc)
+                orig_add(
+                    other_db,
+                    App(
+                        app_id="third-app",
+                        name="Competing Subdomain App",
+                        description=None,
+                        source_type="git",
+                        source_url="https://github.com/example/third-app.git",
+                        source_ref="main",
+                        manifest_version="1.0",
+                        manifest_yaml="schema_version: '1.0'",
+                        compose_yaml="services: {}",
+                        subdomain="race-sub",
+                        routing_enabled=False,
+                        desired_state=AppDesiredState.REGISTERED.value,
+                        actual_state=AppActualState.REGISTERED.value,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                )
+                other_db.commit()
+        orig_add(session_self, instance, *args, **kwargs)
+
+    with patch.object(OrmSession, "add", autospec=True, side_effect=_sub_race_add):
+        r_sub_race = client.post(
+            "/api/v1/apps",
+            headers=_csrf_headers(csrf),
+            json={"manifest_yaml": _git_manifest("second-app", subdomain="race-sub"), "compose_yaml": NAMED_VOLUME_COMPOSE},
+        )
+    assert r_sub_race.status_code == 409
+    assert r_sub_race.json()["code"] == ErrorCode.DUPLICATE_APP_ID.value
+
+    # 2. Unrelated IntegrityError (e.g. CHECK constraint failure) must NOT return 409 DUPLICATE_APP_ID.
+    client_raise = TestClient(client.app, base_url="https://testserver", raise_server_exceptions=False)
+    for k, v in client.cookies.items():
+        client_raise.cookies.set(k, v)
+
+    with patch(
+        "hub.apps.service.record_event",
+        side_effect=IntegrityError("INSERT", {}, Exception("CHECK constraint failed: ck_apps_routing_disabled_m1")),
+    ):
+        r_unrelated = client_raise.post(
+            "/api/v1/apps",
+            headers=_csrf_headers(csrf, "req-check-fail"),
+            json={"manifest_yaml": _git_manifest("fourth-app", subdomain="fourth-sub"), "compose_yaml": NAMED_VOLUME_COMPOSE},
+        )
+    assert r_unrelated.status_code == 500
+    assert r_unrelated.json()["code"] == ErrorCode.INTERNAL_ERROR.value
+    assert "CHECK constraint" not in r_unrelated.text
+    assert "ck_apps_routing_disabled_m1" not in r_unrelated.text
+
+    with apps_session_factory() as db:
+        assert db.scalars(select(App).where(App.app_id == "fourth-app")).first() is None
+        fail_ev = db.scalars(
+            select(AuditEvent).where(
+                AuditEvent.request_id == "req-check-fail",
+                AuditEvent.action == "app.register",
+                AuditEvent.outcome == AuditOutcome.FAILURE.value,
+            )
+        ).one()
+        assert fail_ev.target_id == "fourth-app"
+
+
+def test_unexpected_mutation_failures_rollback_before_audit_and_preserve_exceptions(
+    apps_settings: Settings,
+    apps_session_factory: sessionmaker[OrmSession],
+) -> None:
+    with apps_session_factory() as db:
+        admin = bootstrap_admin(db, username="admin", password="AdminPassword!2026")
+        db.commit()
+
+    # Seed one registered app for update and unregister unexpected-failure checks.
+    with apps_session_factory() as db:
+        register_app(
+            db,
+            manifest_yaml=_git_manifest("akira", subdomain="akira"),
+            compose_yaml=NAMED_VOLUME_COMPOSE,
+            settings=apps_settings,
+            actor_user=admin,
+            request_id="req-seed",
+            source_ip="127.0.0.1",
+            audit_session_factory=apps_session_factory,
+        )
+
+    from hub.audit import service as audit_service_mod
+
+    # Verify rollback strictly precedes record_failure_event for register, update, and unregister.
+    for action_name, op in (
+        (
+            "app.register",
+            lambda session: register_app(
+                session,
+                manifest_yaml=_git_manifest("newapp", subdomain="newsub"),
+                compose_yaml=NAMED_VOLUME_COMPOSE,
+                settings=apps_settings,
+                actor_user=admin,
+                request_id="req-unexp-reg",
+                source_ip="127.0.0.1",
+                audit_session_factory=apps_session_factory,
+            ),
+        ),
+        (
+            "app.update",
+            lambda session: update_app_metadata(
+                session,
+                app_id="akira",
+                payload=AppUpdateRequest(name="Should Roll Back"),
+                actor_user=admin,
+                request_id="req-unexp-upd",
+                source_ip="127.0.0.1",
+                audit_session_factory=apps_session_factory,
+            ),
+        ),
+        (
+            "app.unregister",
+            lambda session: unregister_app(
+                session,
+                app_id="akira",
+                actor_user=admin,
+                request_id="req-unexp-del",
+                source_ip="127.0.0.1",
+                audit_session_factory=apps_session_factory,
+            ),
+        ),
+    ):
+        call_order: list[str] = []
+        with apps_session_factory() as db:
+            orig_rollback = db.rollback
+            orig_record_failure = audit_service_mod.record_failure_event
+
+            def _tracked_rollback() -> None:
+                call_order.append("rollback")
+                orig_rollback()
+
+            def _tracked_failure_audit(*args: object, **kwargs: object) -> AuditEvent:
+                call_order.append("record_failure_event")
+                return orig_record_failure(*args, **kwargs)  # type: ignore[arg-type]
+
+            with (
+                patch.object(db, "rollback", side_effect=_tracked_rollback),
+                patch("hub.apps.service.record_failure_event", side_effect=_tracked_failure_audit),
+                patch("hub.apps.service.record_event", side_effect=OperationalError("SELECT 1", {}, Exception("disk io error"))),
+            ):
+                with pytest.raises(OperationalError) as exc_info:
+                    op(db)
+            assert "disk io error" in str(exc_info.value)
+            assert call_order[:2] == ["rollback", "record_failure_event"], f"{action_name}: {call_order}"
+
+    # Verify DB state remained clean and 3 unexpected_failure audit events were persisted.
+    with apps_session_factory() as db:
+        assert db.scalars(select(App).where(App.app_id == "newapp")).first() is None
+        akira = db.scalars(select(App).where(App.app_id == "akira")).one()
+        assert akira.name == "Akira"
+        assert akira.unregistered_at is None
+        unexp_events = db.scalars(
+            select(AuditEvent).where(AuditEvent.request_id.in_(["req-unexp-reg", "req-unexp-upd", "req-unexp-del"]))
+        ).all()
+        assert len(unexp_events) == 3
+
+    # AuditCleanupError: preserves primary error and does not retry record_failure_event.
+    with apps_session_factory() as db:
+        with (
+            patch("hub.apps.service.record_event", side_effect=RuntimeError("boom-primary")),
+            patch(
+                "hub.apps.service.record_failure_event",
+                side_effect=AuditCleanupError("committed but close failed", event=object()),  # type: ignore[arg-type]
+            ) as mock_fail_audit,
+        ):
+            with pytest.raises(RuntimeError, match="boom-primary"):
+                update_app_metadata(
+                    db,
+                    app_id="akira",
+                    payload=AppUpdateRequest(name="No Retry"),
+                    actor_user=admin,
+                    request_id="req-cleanup-err",
+                    source_ip="127.0.0.1",
+                    audit_session_factory=apps_session_factory,
+                )
+        assert mock_fail_audit.call_count == 1
+
+    # AuditPersistenceError: never silently suppressed.
+    with apps_session_factory() as db:
+        with (
+            patch("hub.apps.service.record_event", side_effect=RuntimeError("boom-primary")),
+            patch(
+                "hub.apps.service.record_failure_event",
+                side_effect=AuditPersistenceError("audit db unreachable"),
+            ),
+        ):
+            with pytest.raises(AuditPersistenceError, match="audit db unreachable"):
+                unregister_app(
+                    db,
+                    app_id="akira",
+                    actor_user=admin,
+                    request_id="req-persist-err",
+                    source_ip="127.0.0.1",
+                    audit_session_factory=apps_session_factory,
+                )
+
+
+def test_request_schema_validation_errors_are_rejected_without_db_or_audit_writes(
+    admin_client: tuple[TestClient, str],
+    apps_session_factory: sessionmaker[OrmSession],
+) -> None:
+    client, csrf = admin_client
+    with apps_session_factory() as db:
+        before_audits = len(db.scalars(select(AuditEvent)).all())
+
+    r_post_bad = client.post(
+        "/api/v1/apps",
+        headers=_csrf_headers(csrf),
+        json={"manifest_yaml": _git_manifest("akira")},
+    )
+    assert r_post_bad.status_code == 422
+    assert r_post_bad.json()["code"] == ErrorCode.INVALID_REQUEST.value
+
+    r_patch_bad = client.patch(
+        "/api/v1/apps/akira",
+        headers=_csrf_headers(csrf),
+        json={"unexpected": "value"},
+    )
+    assert r_patch_bad.status_code == 422
+    assert r_patch_bad.json()["code"] == ErrorCode.INVALID_REQUEST.value
+
+    with apps_session_factory() as db:
+        assert db.scalars(select(App)).all() == []
+        assert len(db.scalars(select(AuditEvent)).all()) == before_audits
