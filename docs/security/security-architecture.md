@@ -140,8 +140,9 @@ Every privileged and state-mutating administrative operation MUST produce an imm
 ### Required Audit Fields
 - `event_id` (UUID/ULID)
 - `timestamp` (UTC ISO-8601)
-- `actor_id` & `actor_type` (`admin`, `user`, `api_token`, `cli`, `system`)
-- `source_ip` (or `local-cli` for CLI bootstrap/rotation)
+- `actor_id` & `actor_type` (`admin`, `user`, `api_token`, `cli`, `system`, `anonymous`) — identifies who initiated the operation (`actor_id` is `NULL` when `actor_type == 'anonymous'` and non-empty for all other actor types)
+- `source_ip` (nullable client IP from the ASGI connection for HTTP events; CLI events use `source_ip=None` — do not fabricate an IP address)
+- `request_id` (nullable HTTP correlation ID propagated via `X-Request-ID`, separate from actor identity and `source_ip`; `None` outside HTTP requests such as CLI operations)
 - `action` (e.g., `auth.admin.bootstrapped`, `auth.admin.password_rotated`, `auth.login.success`, `auth.login.failed`, `auth.logout`, `app.register`, `app.update`, `app.unregister`, `app.purge`, `app.override.update`, `app.deploy`, `app.stop`, `secret.updated`, `backup.created`, `backup.restored`)
 - `target_type` & `target_id`
 - `outcome` (`success`, `failure`, `denied`)
@@ -155,7 +156,7 @@ Every privileged and state-mutating administrative operation MUST produce an imm
 ### Audit Writer Service & Responsibilities (`hub/audit/`)
 - Validates required fields (`action`, `target_type`, `target_id`), `AuditOutcome` (`success`, `failure`, `denied`), and `AuditActorType` (`admin`, `user`, `api_token`, `cli`, `system`, `anonymous`).
 - Enforces the actor consistency invariant: `actor_id` MUST be `NULL` when `actor_type == 'anonymous'` and non-empty (`<= 64` chars) for all other actor types.
-- Generates UUIDv4 event IDs (`id`), timezone-aware UTC timestamps (`created_at`), and resolves HTTP correlation `request_id` from request context when omitted (CLI events may pass `request_id=None` and `source_ip=None` without fabricating IP addresses).
+- Generates UUIDv4 event IDs (`id`), timezone-aware UTC timestamps (`created_at`), and keeps network peer `source_ip`, actor identity (`actor_type`/`actor_id`), and HTTP correlation `request_id` cleanly separated (resolving `request_id` from request context when omitted, while CLI events may pass `request_id=None` and `source_ip=None` without fabricating IP addresses).
 - Keeps audit-writing logic separate from ORM model definitions and never creates tables, migrations, or API endpoints.
 
 ### Transaction Ownership & Calling Sequences
@@ -172,9 +173,10 @@ Every privileged and state-mutating administrative operation MUST produce an imm
 
 ### Metadata Sanitization & Deterministic Serialization (`hub/audit/sanitizer.py`)
 - Rejects non-mapping top-level `details` payloads and non-string mapping keys (`AuditValidationError`).
-- Redacts values to `"[REDACTED]"` for sensitive keys (including passwords, password hashes, session tokens/hashes, CSRF tokens/hashes, API tokens/keys, credentials, private/age/signing keys, authorization headers, cookies, environment variable maps, database URLs, and tracebacks) and for sensitive string patterns (PEM private keys, `AGE-SECRET-KEY-`, Argon2/bcrypt hashes, Bearer/Basic/Cookie headers, credentialed URLs, database connection URLs, exception tracebacks, and host filesystem paths).
+- Redacts values to `"[REDACTED]"` for sensitive keys (including passwords, password hashes, session/API credential hashes such as `session_hash`, `session_token_hash`, `api_hash`, and `api_token_hash`, CSRF tokens/hashes, API tokens/keys, credentials, private/age/signing keys, authorization headers, cookies, environment variable maps, database URLs, and tracebacks) without redacting generic non-secret hash keys (such as `commit_hash` or `manifest_hash`), and for known sensitive string patterns (PEM private keys, `AGE-SECRET-KEY-`, Argon2/bcrypt hashes, Bearer/Basic/Cookie/`X-CSRF-Token` headers, `hub_session=` cookie values, credentialed URLs, database connection URLs, exception tracebacks, and host filesystem paths).
 - Replaces unsupported object types (including arbitrary class instances, `Exception` objects, `bytes`, `Path`, non-finite floats) with `"[UNSUPPORTED]"` without invoking `str()`/`repr()` fallbacks; bounds nesting depth (`max_depth = 16`) and breaks cycles with `"[TRUNCATED]"`.
 - Serializes sanitized mappings deterministically with `json.dumps(..., sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))`.
+- **Limitation:** The sanitizer is a **defensive filter, not a universal secret detector**. Not every arbitrary secret or credential format can be automatically detected without destroying legitimate operational metadata (such as commit SHAs or OCI digests); callers remain responsible for never passing raw secret values into audit metadata.
 
 ### Audit Error Handling
 - Invalid inputs or metadata contract violations raise `AuditValidationError` before any database session is opened or mutated.

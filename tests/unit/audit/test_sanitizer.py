@@ -189,3 +189,80 @@ def test_metadata_validation_rejects_non_mapping_and_non_string_keys() -> None:
 
     with pytest.raises(AuditValidationError, match="keys must be strings"):
         sanitize_metadata({123: "value"})  # type: ignore[dict-item]
+
+
+@pytest.mark.parametrize(
+    "sensitive_key",
+    [
+        "session_hash",
+        "Session-Hash",
+        "SESSION.HASH",
+        "sessionHash",
+        "session_token_hash",
+        "Session-Token-Hash",
+        "sessionTokenHash",
+        "api_hash",
+        "API-Hash",
+        "api.hash",
+        "apiHash",
+        "api_token_hash",
+        "API-Token-Hash",
+        "apiTokenHash",
+        "api_key_hash",
+        "auth_hash",
+        "pwd_hash",
+        "session_digest",
+        "session_key",
+    ],
+)
+def test_credential_hash_keys_and_variants_redacted_recursively(sensitive_key: str) -> None:
+    sha256_hex = "a" * 64
+    payload = {
+        sensitive_key: sha256_hex,
+        "nested": [{"inner": {sensitive_key: sha256_hex, "status": "ok"}}],
+    }
+
+    sanitized = sanitize_metadata(payload)
+    assert sanitized[sensitive_key] == REDACTED_VALUE
+    assert sanitized["nested"] == [{"inner": {sensitive_key: REDACTED_VALUE, "status": "ok"}}]
+    assert is_sensitive_key(sensitive_key) is True
+
+
+@pytest.mark.parametrize(
+    ("benign_key", "benign_value"),
+    [
+        ("commit_hash", "9ab9b7eee24be3af8d29140aa369d9f02da3511a7838bef1d3d5849ec0bf2165"),
+        ("manifest_hash", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ("file_hash", "deadbeef" * 8),
+        ("image_digest", "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ("source_url", "https://github.com/lovshikvinnu/Lovshik_Hub.git"),
+        ("route", "/api/v1/apps/akira"),
+        ("message", "Registered app akira cleanly"),
+    ],
+)
+def test_non_credential_hashes_and_operational_metadata_preserved(
+    benign_key: str,
+    benign_value: str,
+) -> None:
+    assert is_sensitive_key(benign_key) is False
+    sanitized = sanitize_metadata({benign_key: benign_value, "nested": {benign_key: benign_value}})
+    assert sanitized[benign_key] == benign_value
+    assert sanitized["nested"][benign_key] == benign_value
+
+
+@pytest.mark.parametrize(
+    "project_secret_repr",
+    [
+        "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2g",
+        "Set-Cookie: hub_session=raw_session_token_value; HttpOnly; SameSite=Lax; Path=/",
+        "Cookie: hub_session=raw_session_token_value",
+        "hub_session=raw_session_token_value; Path=/",
+        "Authorization: Bearer session_or_api_secret_value",
+        "X-CSRF-Token: csrf_secret_token_value",
+    ],
+)
+def test_hub_session_cookie_csrf_and_argon2_representations_redacted_under_benign_keys(
+    project_secret_repr: str,
+) -> None:
+    sanitized = sanitize_metadata({"diagnostic_note": project_secret_repr})
+    assert sanitized["diagnostic_note"] == REDACTED_VALUE

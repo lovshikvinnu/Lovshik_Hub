@@ -19,7 +19,11 @@ MAX_METADATA_DEPTH = 16
 # Exact normalized keys (lowercase, separators normalized to '_') that hold sensitive values.
 _SENSITIVE_EXACT_KEYS = frozenset(
     {
+        "api_hash",
+        "api_key_hash",
+        "api_token_hash",
         "auth",
+        "auth_hash",
         "authorization",
         "bearer",
         "container_env",
@@ -46,8 +50,13 @@ _SENSITIVE_EXACT_KEYS = frozenset(
         "process_env",
         "proxy_authorization",
         "pwd",
+        "pwd_hash",
         "secret",
+        "session_digest",
+        "session_hash",
         "session_id",
+        "session_key",
+        "session_token_hash",
         "set_cookie",
         "stack_trace",
         "stacktrace",
@@ -57,14 +66,25 @@ _SENSITIVE_EXACT_KEYS = frozenset(
 )
 
 # Substrings in normalized keys that indicate secret, token, credential, or traceback content.
+# Generic "hash" alone is intentionally excluded so non-secret hashes (e.g., commit_hash,
+# manifest_hash) remain intact; explicit credential-hash fragments are matched instead.
 _SENSITIVE_KEY_FRAGMENTS = (
     "password",
     "passwd",
     "passphrase",
+    "pwd_hash",
     "secret",
     "token",
     "csrf",
     "credential",
+    "session_hash",
+    "session_token_hash",
+    "session_digest",
+    "session_key",
+    "api_hash",
+    "api_token_hash",
+    "api_key_hash",
+    "auth_hash",
     "private_key",
     "signing_key",
     "age_key",
@@ -89,6 +109,8 @@ _SENSITIVE_VALUE_PATTERNS = (
     re.compile(r"\$(?:argon2(?:id|i|d)|2[aby])\$"),
     re.compile(r"(?:^|\s)(?:Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE),
     re.compile(r"(?:^|\s)(?:Set-)?Cookie\s*:\s*\S+", re.IGNORECASE),
+    re.compile(r"(?:^|[\s;])hub_session=\S+"),
+    re.compile(r"(?:^|\s)(?:X-CSRF-Token|Authorization)\s*:\s*\S+", re.IGNORECASE),
     re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{10,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"\b(?:sqlite|postgresql|postgres|mysql|mariadb|redis|amqp)(?:\+[a-z0-9]+)?://", re.IGNORECASE),
@@ -101,7 +123,8 @@ _SENSITIVE_VALUE_PATTERNS = (
 
 
 def _normalize_key(key: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", key.strip().lower()).strip("_")
+    with_boundaries = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key.strip())
+    return re.sub(r"[^a-z0-9]+", "_", with_boundaries.lower()).strip("_")
 
 
 def is_sensitive_key(key: str) -> bool:

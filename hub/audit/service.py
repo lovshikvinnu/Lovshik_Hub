@@ -27,7 +27,6 @@ import logging
 from typing import Any
 import uuid
 
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from hub.api.middleware import get_request_id
@@ -228,21 +227,38 @@ def record_failure_event(
         details=details,
     )
 
-    active_factory = get_session_factory() if session_factory is None else session_factory
-    audit_session = active_factory()
+    audit_session: OrmSession | None = None
+    primary_error: Exception | None = None
     try:
+        active_factory = get_session_factory() if session_factory is None else session_factory
+        audit_session = active_factory()
         audit_session.add(event)
         audit_session.commit()
-        return event
-    except (SQLAlchemyError, OSError, RuntimeError) as exc:
-        try:
-            audit_session.rollback()
-        except Exception:
-            logger.exception("Failed to roll back independent audit session after error")
+    except Exception as exc:
+        primary_error = exc
+        if audit_session is not None:
+            try:
+                audit_session.rollback()
+            except Exception:
+                logger.exception(
+                    "Failed to roll back independent audit session after persistence error (action=%s)",
+                    event.action,
+                )
         logger.exception("Failed to persist failure/denied audit event (action=%s)", event.action)
         raise AuditPersistenceError("Failed to persist audit event.") from exc
     finally:
-        audit_session.close()
+        if audit_session is not None:
+            try:
+                audit_session.close()
+            except Exception as close_exc:
+                logger.exception(
+                    "Failed to close independent audit session (action=%s)",
+                    event.action,
+                )
+                if primary_error is None:
+                    raise AuditPersistenceError("Failed to finalize audit session.") from close_exc
+
+    return event
 
 
 class AuditWriter:
