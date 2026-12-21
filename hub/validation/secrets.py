@@ -22,6 +22,7 @@ _SENSITIVE_KEY_TOKENS = frozenset(
         "ENCRYPTION_KEY",
         "MASTER_KEY",
         "AUTH_KEY",
+        "JWT",
     }
 )
 
@@ -46,6 +47,7 @@ _CREDENTIAL_VALUE_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
     re.compile(r"(?:^|[^A-Za-z0-9_])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{6,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{6,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE),
     re.compile(
         r"(?:https?|postgres(?:ql)?|mysql|mariadb|redis|amqp|mongodb)://[^/\s:@]+:[^/\s@]+@",
@@ -67,7 +69,7 @@ def is_sensitive_env_key(key: str) -> bool:
     if normalized in _SENSITIVE_KEY_TOKENS:
         return True
     parts = set(normalized.split("_"))
-    if parts & {"PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "CREDENTIAL", "CREDENTIALS"}:
+    if parts & {"PASSWORD", "PASSWD", "PASSPHRASE", "PWD", "SECRET", "TOKEN", "CREDENTIAL", "CREDENTIALS"}:
         return True
     return any(fragment in normalized for fragment in _SENSITIVE_KEY_FRAGMENTS)
 

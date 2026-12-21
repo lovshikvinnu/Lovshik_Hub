@@ -30,25 +30,40 @@ _FORBIDDEN_HOOK_BINARIES = frozenset(
     {
         "sh",
         "bash",
+        "rbash",
         "ash",
         "zsh",
         "dash",
         "ksh",
+        "rksh",
+        "mksh",
+        "pdksh",
         "csh",
         "tcsh",
         "fish",
+        "posh",
+        "xonsh",
+        "nu",
+        "nushell",
+        "elvish",
+        "busybox",
         "cmd",
-        "cmd.exe",
         "powershell",
         "pwsh",
         "env",
         "sudo",
         "su",
+        "doas",
+        "runuser",
+        "setpriv",
+        "chroot",
+        "unshare",
         "docker",
+        "podman",
         "nsenter",
     }
 )
-_SHELL_META_TOKENS = (";", "&&", "||", "|", "`", "$(", ">", "<", "\n", "\r", "\x00")
+_SHELL_META_TOKENS = (";", "&", "|", "`", "$(", "${", ">", "<", "\n", "\r", "\x00")
 
 
 def _require_strict_str(value: Any) -> str:
@@ -399,8 +414,15 @@ class PreBackupHookSchema(_StrictModel):
         if not self.command:
             raise ValueError("backup.pre_backup_hook.command must be a non-empty argument list.")
 
-        executable = self.command[0].rsplit("/", maxsplit=1)[-1].lower()
-        if executable in _FORBIDDEN_HOOK_BINARIES:
+        raw_executable = self.command[0]
+        if "\\" in raw_executable or ".." in raw_executable.split("/"):
+            raise ValueError(
+                "Backslashes and parent directory traversal are forbidden in backup.pre_backup_hook.command."
+            )
+
+        executable = raw_executable.replace("\\", "/").rsplit("/", maxsplit=1)[-1].lower()
+        executable_stem = executable.removesuffix(".exe")
+        if executable in _FORBIDDEN_HOOK_BINARIES or executable_stem in _FORBIDDEN_HOOK_BINARIES:
             raise ValueError(
                 "Shell wrappers and privileged host utilities are forbidden in backup.pre_backup_hook.command."
             )

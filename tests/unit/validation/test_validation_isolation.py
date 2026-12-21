@@ -121,3 +121,27 @@ services:
 
     assert errors_runs[0] == errors_runs[1] == errors_runs[2]
     assert len(errors_runs[0]) == 3
+
+
+def test_error_messages_never_disclose_sensitive_user_inputs() -> None:
+    from hub.validation.service import validate_manifest_yaml
+
+    secret_token = "SUPER_SECRET_INPUT_VALUE_DO_NOT_LEAK"
+
+    malformed_yaml = f"schema_version: '1.0'\napp:\n  id: [broken {secret_token}\n"
+    with pytest.raises(Exception) as yaml_exc:
+        validate_manifest_yaml(malformed_yaml)
+    assert secret_token not in yaml_exc.value.detail  # type: ignore[attr-defined]
+    assert all(secret_token not in e.issue for e in yaml_exc.value.errors)  # type: ignore[attr-defined]
+
+    git_cred_yaml = (
+        MANIFEST_YAML.replace(
+            "https://github.com/example/akira.git",
+            f"https://admin:{secret_token}@github.com/example/akira.git",
+        )
+        + f"extra_unknown_key: {secret_token}\n"
+    )
+    with pytest.raises(Exception) as schema_exc:
+        validate_manifest_yaml(git_cred_yaml)
+    assert secret_token not in schema_exc.value.detail  # type: ignore[attr-defined]
+    assert all(secret_token not in e.issue for e in schema_exc.value.errors)  # type: ignore[attr-defined]

@@ -428,10 +428,20 @@ def test_storage_and_backup_validation() -> None:
         '"pg_dump db"',
         '["sh", "-c", "pg_dump db"]',
         '["/bin/bash", "-c", "pg_dump db"]',
+        '["/BIN/BASH", "-c", "pg_dump db"]',
+        '["Sh", "-c", "id"]',
         '["ash", "-c", "id"]',
         '["/usr/bin/zsh", "-c", "id"]',
+        '["busybox", "sh", "-c", "id"]',
+        '["rbash", "-c", "id"]',
+        '["pwsh.exe", "-Command", "ls"]',
+        '["\\\\bin\\\\sh", "-c", "id"]',
+        '["C:\\\\Windows\\\\System32\\\\cmd.exe", "/c", "dir"]',
+        '["../../../bin/sh", "-c", "id"]',
         '["pg_dump", "db; rm -rf /"]',
+        '["pg_dump", "db & evil"]',
         '["pg_dump", "$(whoami)"]',
+        '["pg_dump", "${HOME}"]',
     ):
         yaml_text = (
             VALID_MINIMAL_GIT_MANIFEST
@@ -440,3 +450,22 @@ def test_storage_and_backup_validation() -> None:
         )
         with pytest.raises(RegistrationValidationError):
             validate_manifest_yaml(yaml_text)
+
+
+def test_env_defaults_reject_compose_var_ref_jwt_pwd_and_non_string_secrets() -> None:
+    for key, val in (
+        ("DB_PWD", "12345"),
+        ("TOKEN_FLAG", "true"),
+        ("DATABASE_PASSWORD", '"${DATABASE_PASSWORD}"'),
+        ("JWT", '"raw_jwt_value"'),
+        (
+            "AUTH_HEADER",
+            '"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"',
+        ),
+    ):
+        yaml_text = VALID_MINIMAL_GIT_MANIFEST + f"env:\n  defaults:\n    {key}: {val}\n"
+        with pytest.raises(RegistrationValidationError) as exc_info:
+            validate_manifest_yaml(yaml_text)
+        cleaned_val = val.strip('"')
+        assert cleaned_val not in exc_info.value.detail
+        assert all(cleaned_val not in e.issue for e in exc_info.value.errors)

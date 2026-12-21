@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,13 +16,15 @@ from hub.validation.schemas import ManifestSchema
 from hub.validation.secrets import detect_literal_secret_issue
 
 _ALLOWED_TOP_LEVEL_KEYS = frozenset({"services", "networks", "volumes", "name"})
+_ALLOWED_LONG_VOLUME_KEYS = frozenset({"type", "source", "target", "read_only"})
+_FORBIDDEN_TOP_VOLUME_KEYS = frozenset({"driver", "driver_opts", "external", "name"})
 _FORBIDDEN_PORT_BINDINGS = frozenset({80, 443})
 _ALLOWED_SHORT_VOLUME_MODES = frozenset({"ro", "rw", "z", "Z", "delegated", "cached", "consistent"})
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SHORT_PORT_RE = re.compile(
-    r"^(?:(?:\[(?P<ipv6>[^\]]+)\]|(?P<ipv4>[^:]+)):)?(?P<host>\d+):(?P<container>\d+)(?:/(?P<proto>[a-zA-Z]+))?$"
+    r"^(?:(?:\[(?P<ipv6>[^\]]+)\]|(?P<ipv4>[^:]+)):)?(?P<host>[0-9]+):(?P<container>[0-9]+)(?:/(?P<proto>[a-zA-Z]+))?$"
 )
-_EXPOSE_PORT_RE = re.compile(r"^(?P<port>\d+)(?:/(?P<proto>[a-zA-Z]+))?$")
+_EXPOSE_PORT_RE = re.compile(r"^(?P<port>[0-9]+)(?:/(?P<proto>[a-zA-Z]+))?$")
 
 
 @dataclass(frozen=True)
@@ -138,6 +141,28 @@ def _inspect_service_volumes(
                 else:
                     verified_bind_sources.append(resolved)
         elif isinstance(entry, dict):
+            unknown_vol_keys = sorted(set(entry.keys()) - _ALLOWED_LONG_VOLUME_KEYS)
+            if unknown_vol_keys:
+                errors.append(
+                    ErrorDetail(
+                        field=item_field,
+                        issue=(
+                            "Unsupported long volume syntax keys are not permitted in M1: "
+                            f"{', '.join(unknown_vol_keys)}."
+                        ),
+                    )
+                )
+                continue
+
+            if "read_only" in entry and not isinstance(entry["read_only"], bool):
+                errors.append(
+                    ErrorDetail(
+                        field=f"{item_field}.read_only",
+                        issue="Volume read_only option must be a boolean.",
+                    )
+                )
+                continue
+
             vol_type = entry.get("type")
             source = entry.get("source")
             target = entry.get("target")
@@ -199,7 +224,7 @@ def _parse_port_number(raw: Any) -> int | None:
         return None
     if isinstance(raw, int):
         return raw if 1 <= raw <= 65535 else None
-    if isinstance(raw, str) and raw.isdigit():
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit():
         num = int(raw)
         return num if 1 <= num <= 65535 else None
     return None
@@ -249,15 +274,31 @@ def _inspect_service_ports(
                     )
                 )
                 continue
-            host_ip = match.group("ipv6") or match.group("ipv4")
-            if host_ip is not None:
+            ipv6_raw = match.group("ipv6")
+            ipv4_raw = match.group("ipv4")
+            if ipv6_raw is not None:
                 try:
-                    ipaddress.ip_address(host_ip)
+                    parsed_ip = ipaddress.ip_address(ipv6_raw)
                 except ValueError:
+                    parsed_ip = None
+                if not isinstance(parsed_ip, ipaddress.IPv6Address):
                     errors.append(
                         ErrorDetail(
                             field=item_field,
-                            issue="Port binding host_ip must be a valid IPv4 or IPv6 address.",
+                            issue="Bracketed port host_ip must be a valid IPv6 address.",
+                        )
+                    )
+                    continue
+            elif ipv4_raw is not None:
+                try:
+                    parsed_ip = ipaddress.ip_address(ipv4_raw)
+                except ValueError:
+                    parsed_ip = None
+                if not isinstance(parsed_ip, ipaddress.IPv4Address):
+                    errors.append(
+                        ErrorDetail(
+                            field=item_field,
+                            issue="Port host_ip must be a valid IPv4 address or bracketed IPv6 address.",
                         )
                     )
                     continue
@@ -454,6 +495,14 @@ def _inspect_service_environment(
                     )
                 )
                 continue
+            if isinstance(value, float) and not math.isfinite(value):
+                errors.append(
+                    ErrorDetail(
+                        field=f"{base_field}.{key}",
+                        issue="Compose environment numeric values must be finite.",
+                    )
+                )
+                continue
             issue = detect_literal_secret_issue(key, value, allow_compose_var_ref=True)
             if issue is not None:
                 errors.append(ErrorDetail(field=f"{base_field}.{key}", issue=issue))
@@ -517,6 +566,14 @@ def inspect_compose_document(
                 ErrorDetail(field="compose", issue="Top-level Compose keys must be strings.")
             )
 
+    if "include" in compose_data:
+        errors.append(
+            ErrorDetail(
+                field="include",
+                issue="Compose 'include' directives referencing external files are prohibited in M1.",
+            )
+        )
+
     if "name" in compose_data:
         name_val = compose_data["name"]
         if not isinstance(name_val, str) or not name_val.strip():
@@ -562,6 +619,19 @@ def inspect_compose_document(
                         )
                     )
                     continue
+                if isinstance(vol_cfg, dict):
+                    disallowed = sorted(set(vol_cfg.keys()) & _FORBIDDEN_TOP_VOLUME_KEYS)
+                    if disallowed:
+                        errors.append(
+                            ErrorDetail(
+                                field=f"volumes.{vol_name}",
+                                issue=(
+                                    "Top-level named volumes cannot declare external, custom driver, "
+                                    f"or host-binding volume options ({', '.join(disallowed)})."
+                                ),
+                            )
+                        )
+                        continue
                 declared_volumes.add(vol_name)
 
     raw_services = compose_data.get("services")
@@ -646,6 +716,8 @@ def inspect_compose_document(
             ("ipc", "Sharing host or external IPC namespaces via 'ipc' is prohibited."),
             ("cap_add", "Adding Linux capabilities via 'cap_add' is prohibited in M1."),
             ("devices", "Host device passthrough via 'devices' is prohibited."),
+            ("extends", "Service 'extends' referencing external Compose definitions is prohibited in M1."),
+            ("volumes_from", "Service 'volumes_from' referencing external containers is prohibited in M1."),
         ):
             if forbidden_field in service_cfg:
                 errors.append(

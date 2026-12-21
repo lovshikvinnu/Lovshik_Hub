@@ -409,6 +409,152 @@ def test_trusted_project_dir_boundary_errors_and_windows_bind_paths(tmp_path: Pa
         )
 
 
+def test_compose_top_level_volume_driver_opts_external_and_long_syntax_options_rejected(
+    tmp_path: Path,
+) -> None:
+    projects_root, app_dir = _make_project(tmp_path)
+
+    bad_top_volumes = (
+        "volumes:\n  host_etc:\n    driver: local\n    driver_opts:\n      type: none\n      o: bind\n      device: /etc\n",
+        "volumes:\n  ext_vol:\n    external: true\n",
+        "volumes:\n  renamed_vol:\n    name: shared_host_vol\n",
+    )
+    for vol_section in bad_top_volumes:
+        compose = (
+            "services:\n"
+            "  api:\n"
+            "    image: a\n"
+            "    volumes:\n"
+            f"      - {vol_section.splitlines()[1].strip().rstrip(':')}:/mnt\n"
+            "  broker:\n"
+            "    image: b\n"
+            f"{vol_section}"
+        )
+        with pytest.raises(RegistrationValidationError) as exc_info:
+            validate_registration_package(
+                manifest_yaml=BASE_MANIFEST,
+                compose_yaml=compose,
+                project_dir=app_dir,
+                projects_root=projects_root,
+            )
+        assert exc_info.value.code == ValidationErrorCode.COMPOSE_SECURITY_VIOLATION
+
+    # Unsupported long-syntax volume options (e.g. bind propagation) must be rejected.
+    propagation_compose = """
+services:
+  api:
+    image: a
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          propagation: rshared
+  broker:
+    image: b
+"""
+    with pytest.raises(RegistrationValidationError) as prop_exc:
+        validate_registration_package(
+            manifest_yaml=BASE_MANIFEST,
+            compose_yaml=propagation_compose,
+            project_dir=app_dir,
+            projects_root=projects_root,
+        )
+    assert prop_exc.value.code == ValidationErrorCode.COMPOSE_SECURITY_VIOLATION
+
+    # read_only boolean in long syntax is permitted; non-boolean read_only is rejected.
+    ok_ro_compose = """
+services:
+  api:
+    image: a
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        read_only: true
+  broker:
+    image: b
+"""
+    res = validate_registration_package(
+        manifest_yaml=BASE_MANIFEST,
+        compose_yaml=ok_ro_compose,
+        project_dir=app_dir,
+        projects_root=projects_root,
+    )
+    assert res.compose_summary.verified_bind_sources == ((app_dir / "data").resolve(),)
+
+
+def test_compose_include_extends_and_volumes_from_rejected(tmp_path: Path) -> None:
+    projects_root, app_dir = _make_project(tmp_path)
+    for bad_compose in (
+        "include:\n  - ../other.yaml\nservices:\n  api:\n    image: a\n  broker:\n    image: b\n",
+        "services:\n  api:\n    image: a\n    extends:\n      file: ../other.yaml\n      service: root\n  broker:\n    image: b\n",
+        "services:\n  api:\n    image: a\n    volumes_from:\n      - other_container\n  broker:\n    image: b\n",
+    ):
+        with pytest.raises(RegistrationValidationError) as exc_info:
+            validate_registration_package(
+                manifest_yaml=BASE_MANIFEST,
+                compose_yaml=bad_compose,
+                project_dir=app_dir,
+                projects_root=projects_root,
+            )
+        assert exc_info.value.code == ValidationErrorCode.COMPOSE_SECURITY_VIOLATION
+
+
+def test_compose_ipv6_ports_unicode_digits_and_env_edge_cases(tmp_path: Path) -> None:
+    projects_root, app_dir = _make_project(tmp_path)
+
+    ipv6_ok = """
+services:
+  api:
+    image: a
+    environment:
+      EMPTY_VAL: ""
+      UNSET_VAL: null
+      FLAG_VAL: true
+      NUM_VAL: 42
+      PASS_REF: ${DB_PASSWORD:?missing}
+  broker:
+    image: b
+    ports:
+      - "[::1]:1883:1883/tcp"
+"""
+    res = validate_registration_package(
+        manifest_yaml=BASE_MANIFEST,
+        compose_yaml=ipv6_ok,
+        project_dir=app_dir,
+        projects_root=projects_root,
+    )
+    assert res.compose_summary.service_names == ("api", "broker")
+
+    for bad_port in ('"[127.0.0.1]:1883:1883"', '"::1:1883:1883"', '"٨٠:1883"'):
+        compose = f"services:\n  api:\n    image: a\n  broker:\n    image: b\n    ports:\n      - {bad_port}\n"
+        with pytest.raises(RegistrationValidationError):
+            validate_registration_package(
+                manifest_yaml=BASE_MANIFEST,
+                compose_yaml=compose,
+                project_dir=app_dir,
+                projects_root=projects_root,
+            )
+
+    for bad_env in (
+        "DATABASE_PASSWORD: 12345",
+        "API_TOKEN: true",
+        "DATABASE_PASSWORD: ${DATABASE_PASSWORD:-fallback_secret_99}",
+        "BAD_FLOAT: .nan",
+    ):
+        compose = f"services:\n  api:\n    image: a\n    environment:\n      {bad_env}\n  broker:\n    image: b\n"
+        with pytest.raises(RegistrationValidationError) as env_exc:
+            validate_registration_package(
+                manifest_yaml=BASE_MANIFEST,
+                compose_yaml=compose,
+                project_dir=app_dir,
+                projects_root=projects_root,
+            )
+        assert "fallback_secret_99" not in env_exc.value.detail
+        assert all("fallback_secret_99" not in e.issue for e in env_exc.value.errors)
+
+
 @pytest.mark.parametrize(
     "bad_top_level",
     [
