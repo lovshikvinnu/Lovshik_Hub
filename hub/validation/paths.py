@@ -28,6 +28,35 @@ _SENSITIVE_SYSTEM_PREFIXES = (
 )
 
 
+def verify_trusted_projects_root(projects_root: Path | str) -> Path:
+    """Verify and return the canonical trusted projects root directory."""
+    raw_root = str(projects_root).strip() if isinstance(projects_root, (Path, str)) else ""
+    if not raw_root or "\x00" in raw_root:
+        raise RegistrationValidationError(
+            code=ValidationErrorCode.INVALID_REQUEST,
+            detail="Invalid trusted projects root configuration.",
+            errors=(
+                ErrorDetail(
+                    field="projects_root",
+                    issue="Trusted projects root must be a valid non-empty path.",
+                ),
+            ),
+        )
+    canonical_root = Path(os.path.realpath(raw_root))
+    if not canonical_root.exists() or not canonical_root.is_dir():
+        raise RegistrationValidationError(
+            code=ValidationErrorCode.INVALID_REQUEST,
+            detail="Trusted projects root directory does not exist.",
+            errors=(
+                ErrorDetail(
+                    field="projects_root",
+                    issue="Trusted projects root does not exist or is not a directory.",
+                ),
+            ),
+        )
+    return canonical_root
+
+
 def verify_trusted_project_dir(
     project_dir: Path | str,
     *,

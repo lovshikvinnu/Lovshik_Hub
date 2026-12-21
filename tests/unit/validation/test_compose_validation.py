@@ -555,6 +555,74 @@ services:
         assert all("fallback_secret_99" not in e.issue for e in env_exc.value.errors)
 
 
+def test_validate_registration_against_projects_root_existing_and_missing_dirs(
+    tmp_path: Path,
+) -> None:
+    from hub.validation.service import validate_registration_against_projects_root
+
+    projects_root = tmp_path / "projects"
+    projects_root.mkdir()
+
+    # 1. Missing candidate dir (<projects_root>/fieldsense): named volume and volume-less pass.
+    named_vol_compose = """
+services:
+  api:
+    image: app:1
+    volumes:
+      - app_data:/data
+  broker:
+    image: broker:1
+volumes:
+  app_data: {}
+"""
+    res_named = validate_registration_against_projects_root(
+        manifest_yaml=BASE_MANIFEST,
+        compose_yaml=named_vol_compose,
+        projects_root=projects_root,
+    )
+    assert res_named.canonical_project_dir is None
+    assert res_named.compose_summary.verified_bind_sources == ()
+
+    # 2. Missing candidate dir with relative bind mount (short or long) fails with COMPOSE_SECURITY_VIOLATION.
+    for bind_compose in (
+        "services:\n  api:\n    image: app:1\n    volumes:\n      - ./data:/app/data\n  broker:\n    image: broker:1\n",
+        "services:\n  api:\n    image: app:1\n    volumes:\n      - type: bind\n        source: ./data\n        target: /app/data\n  broker:\n    image: broker:1\n",
+    ):
+        with pytest.raises(RegistrationValidationError) as exc_info:
+            validate_registration_against_projects_root(
+                manifest_yaml=BASE_MANIFEST,
+                compose_yaml=bind_compose,
+                projects_root=projects_root,
+            )
+        assert exc_info.value.code == ValidationErrorCode.COMPOSE_SECURITY_VIOLATION
+
+    # 3. Existing candidate dir validates relative bind mounts and rejects symlink escapes.
+    app_dir = projects_root / "fieldsense"
+    app_dir.mkdir()
+    (app_dir / "data").mkdir()
+    res_existing = validate_registration_against_projects_root(
+        manifest_yaml=BASE_MANIFEST,
+        compose_yaml="services:\n  api:\n    image: app:1\n    volumes:\n      - ./data:/app/data\n  broker:\n    image: broker:1\n",
+        projects_root=projects_root,
+    )
+    assert res_existing.canonical_project_dir == app_dir.resolve()
+    assert res_existing.compose_summary.verified_bind_sources == ((app_dir / "data").resolve(),)
+
+    # 4. Symlinked candidate dir escaping projects_root is rejected.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (app_dir / "data").rmdir()
+    app_dir.rmdir()
+    app_dir.symlink_to(outside)
+    with pytest.raises(RegistrationValidationError) as esc_exc:
+        validate_registration_against_projects_root(
+            manifest_yaml=BASE_MANIFEST,
+            compose_yaml="services:\n  api:\n    image: app:1\n  broker:\n    image: broker:1\n",
+            projects_root=projects_root,
+        )
+    assert esc_exc.value.code == ValidationErrorCode.COMPOSE_SECURITY_VIOLATION
+
+
 @pytest.mark.parametrize(
     "bad_top_level",
     [

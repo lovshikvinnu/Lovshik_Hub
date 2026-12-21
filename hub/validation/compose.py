@@ -81,7 +81,7 @@ def _inspect_service_volumes(
     raw_volumes: Any,
     *,
     declared_volumes: set[str],
-    canonical_project_dir: Path,
+    canonical_project_dir: Path | None,
     errors: list[ErrorDetail],
     verified_bind_sources: list[Path],
 ) -> None:
@@ -129,6 +129,16 @@ def _inspect_service_volumes(
                             issue=f"Named volume '{source}' must be declared under top-level volumes.",
                         )
                     )
+            elif canonical_project_dir is None:
+                errors.append(
+                    ErrorDetail(
+                        field=item_field,
+                        issue=(
+                            "Relative bind mounts require the trusted application project directory "
+                            "to exist at the canonical projects root; use a declared named volume instead."
+                        ),
+                    )
+                )
             else:
                 try:
                     resolved = validate_bind_mount_source(
@@ -199,6 +209,16 @@ def _inspect_service_volumes(
                             issue=f"Named volume '{source}' must be declared under top-level volumes.",
                         )
                     )
+            elif canonical_project_dir is None:
+                errors.append(
+                    ErrorDetail(
+                        field=f"{item_field}.source",
+                        issue=(
+                            "Relative bind mounts require the trusted application project directory "
+                            "to exist at the canonical projects root; use a declared named volume instead."
+                        ),
+                    )
+                )
             else:
                 try:
                     resolved = validate_bind_mount_source(
@@ -555,7 +575,7 @@ def _inspect_service_environment(
 def inspect_compose_document(
     compose_data: dict[Any, Any],
     manifest: ManifestSchema,
-    canonical_project_dir: Path,
+    canonical_project_dir: Path | None,
 ) -> ComposeInspectionSummary:
     """Statically inspect compose.yaml against M1 security rules and manifest declarations."""
     errors: list[ErrorDetail] = []

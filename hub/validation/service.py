@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 from hub.schemas.common import ErrorDetail
 from hub.validation.compose import ComposeInspectionSummary, inspect_compose_document
 from hub.validation.exceptions import RegistrationValidationError, ValidationErrorCode
-from hub.validation.paths import verify_trusted_project_dir
+from hub.validation.paths import verify_trusted_project_dir, verify_trusted_projects_root
 from hub.validation.schemas import (
     SUPPORTED_SCHEMA_VERSION,
     ManifestSchema,
@@ -26,7 +27,7 @@ class ValidatedRegistrationPackage:
 
     manifest: ManifestSchema
     compose_summary: ComposeInspectionSummary
-    canonical_project_dir: Path
+    canonical_project_dir: Path | None
     manifest_yaml: str
     compose_yaml: str
 
@@ -122,6 +123,49 @@ def validate_registration_package(
         projects_root=projects_root,
     )
     manifest = validate_manifest_yaml(manifest_yaml)
+    parsed_compose = parse_safe_yaml_mapping(
+        compose_yaml,
+        document_name="compose.yaml",
+        error_code=ValidationErrorCode.COMPOSE_SECURITY_VIOLATION,
+    )
+    compose_summary = inspect_compose_document(
+        parsed_compose,
+        manifest,
+        canonical_project_dir,
+    )
+    return ValidatedRegistrationPackage(
+        manifest=manifest,
+        compose_summary=compose_summary,
+        canonical_project_dir=canonical_project_dir,
+        manifest_yaml=manifest_yaml,
+        compose_yaml=compose_yaml,
+    )
+
+
+def validate_registration_against_projects_root(
+    *,
+    manifest_yaml: str,
+    compose_yaml: str,
+    projects_root: Path | str,
+) -> ValidatedRegistrationPackage:
+    """Validate hub-app.yaml and compose.yaml deriving project_dir strictly from server projects_root.
+
+    If ``<projects_root>/<app_id>`` exists on disk (including a dangling symlink),
+    it is verified via ``verify_trusted_project_dir`` and relative bind mounts are
+    checked against it. If absent, named-volume and volume-less Compose files are
+    permitted while relative bind mounts are rejected.
+    """
+    canonical_root = verify_trusted_projects_root(projects_root)
+    manifest = validate_manifest_yaml(manifest_yaml)
+    candidate_dir = canonical_root / manifest.app.id
+
+    canonical_project_dir: Path | None = None
+    if os.path.lexists(candidate_dir):
+        canonical_project_dir = verify_trusted_project_dir(
+            candidate_dir,
+            projects_root=canonical_root,
+        )
+
     parsed_compose = parse_safe_yaml_mapping(
         compose_yaml,
         document_name="compose.yaml",

@@ -56,7 +56,7 @@ All collections use plural lowercase nouns (`kebab-case` for multi-word paths):
 | `POST` | `/api/v1/apps` | M1 | `admin` | Statically validate `hub-app.yaml` + `compose.yaml` and register app (`REGISTERED`, not publicly exposed) |
 | `GET` | `/api/v1/apps/{app_id}` | M1 | `viewer` | Fetch registered app metadata, manifest version, and configuration state |
 | `PATCH` | `/api/v1/apps/{app_id}` | M1 / M2 | `admin` | Update registration metadata (M1) / validated operator overrides (M2, `ARC-03` precedence) |
-| `DELETE` | `/api/v1/apps/{app_id}` | M1 / M3 | `admin` | **Unregister** app (non-destructive; preserves persistent volumes per `LC-03`; never invokes purge) |
+| `DELETE` | `/api/v1/apps/{app_id}` | M1 / M3 | `admin` | **Unregister** app (`204 No Content`, non-destructive; preserves persistent volumes per `LC-03`; never invokes purge) |
 | `POST` | `/api/v1/apps/{app_id}/purge` | M3 | `admin` | **Purge** app containers/volumes after separate explicit confirmation (`LC-03`) |
 
 ### 3.3 Application Lifecycle & Deployments (`M3`)
@@ -100,27 +100,41 @@ All collection endpoints (`GET /api/v1/apps`, `GET /api/v1/audit-logs`, `GET /ap
   - **Maximum `limit`:** `200` (requests with `limit < 1` or `limit > 200` are rejected with HTTP `400 Bad Request`)
 - **Invalid Cursors:** Malformed, non-Base64URL, tampered, or undecodable `cursor` values are rejected with **HTTP `400 Bad Request`** (`code: "INVALID_CURSOR"`, `application/problem+json`).
 
-Example response (`limit=50`, Base64URL-encoded `{"created_at":"2026-12-19T13:30:00Z","id":"akira"}`):
+Example response (`limit=50`, Base64URL-encoded `{"created_at":"2026-12-19T13:30:00Z","id":"2f4c1c8e-9b2a-4c3f-a8c6-1234567890ab"}`):
 ```json
 {
   "items": [
     {
-      "id": "akira",
+      "app_id": "akira",
       "name": "Akira",
+      "description": null,
+      "source_type": "git",
+      "manifest_version": "1.0",
+      "subdomain": "akira",
+      "routing_enabled": false,
       "desired_state": "registered",
       "actual_state": "registered",
-      "manifest_version": "1.0",
       "created_at": "2026-12-19T13:30:00Z",
       "updated_at": "2026-12-19T13:30:00Z"
     }
   ],
   "pagination": {
     "limit": 50,
-    "next_cursor": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMi0xOVQxMzozMDowMFoiLCJpZCI6ImFraXJhIn0",
+    "next_cursor": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMi0xOVQxMzozMDowMFoiLCJpZCI6IjJmNGMxYzhlLTliMmEtNGMzZi1hOGM2LTEyMzQ1Njc4OTBhYiJ9",
     "has_more": true
   }
 }
 ```
+
+### 4.2.1 M1 Application Registry Contracts (`/api/v1/apps`)
+
+- **Request (`POST /api/v1/apps`):** Accepts strictly `{"manifest_yaml": "<raw>", "compose_yaml": "<raw>"}` (`extra="forbid"`). Client-supplied `project_dir` or `projects_root` values are never accepted.
+- **Filesystem Validation Boundary:** Hub resolves `candidate_dir = Path(settings.projects_root) / manifest.app.id` strictly on the server:
+  - If `candidate_dir` exists on disk, it is verified inside `HUB_PROJECTS_ROOT` (rejecting escaping symlinks) and relative bind mounts are checked against it.
+  - If `candidate_dir` does not exist on disk, named-volume and volume-less registrations succeed, while any relative bind mount is rejected (`422 COMPOSE_SECURITY_VIOLATION`).
+- **Detail / Create / Patch Response (`201 Created` / `200 OK`):** Returns `app_id`, `name`, `description`, `source_type`, `source_url`, `source_ref`, `manifest_version`, `subdomain`, `routing_enabled` (`false` in M1), `desired_state`, `actual_state`, `created_at`, and `updated_at`. Raw YAML, secret material, session data, and host paths are never returned.
+- **Metadata Update (`PATCH /api/v1/apps/{app_id}`):** M1 permits only `name` and/or `description` (at least one required, `extra="forbid"`), updating only those database columns while preserving `manifest_yaml` and `compose_yaml` as immutable registration-time snapshots.
+- **Non-Destructive Unregister (`DELETE /api/v1/apps/{app_id}`):** Enforces lifecycle state guard (`registered` or `stopped` only; returns `409 STATE_OR_LOCK_CONFLICT` otherwise), marks `desired_state="unregistered"`, `actual_state="unregistered"`, `routing_enabled=false`, and `unregistered_at`, preserves historical DB/audit records, excludes the app from active registry queries, and returns `204 No Content`.
 
 ### 4.3 Live Log Streaming (`API-01 — ACCEPTED`)
 - Implemented in **M4** using **Server-Sent Events (SSE)** over `GET /api/v1/apps/{app_id}/logs/stream` (`Content-Type: text/event-stream`), compatible with Caddy streaming and standard browser `EventSource`.

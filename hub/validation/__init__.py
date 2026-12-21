@@ -6,6 +6,7 @@ from hub.validation.paths import (
     validate_bind_mount_source,
     validate_compose_file_reference,
     verify_trusted_project_dir,
+    verify_trusted_projects_root,
 )
 from hub.validation.schemas import (
     RESERVED_APP_IDS,
@@ -29,6 +30,7 @@ from hub.validation.schemas import (
 from hub.validation.service import (
     ValidatedRegistrationPackage,
     validate_manifest_yaml,
+    validate_registration_against_projects_root,
     validate_registration_package,
 )
 from hub.validation.yaml_parser import parse_safe_yaml_mapping
@@ -60,6 +62,8 @@ __all__ = [
     "validate_bind_mount_source",
     "validate_compose_file_reference",
     "validate_manifest_yaml",
+    "validate_registration_against_projects_root",
     "validate_registration_package",
     "verify_trusted_project_dir",
+    "verify_trusted_projects_root",
 ]

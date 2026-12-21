@@ -13,7 +13,7 @@ from hub.api.auth_middleware import ApiV1AuthMiddleware
 from hub.api.dependencies import require_authenticated_admin
 from hub.api.errors import register_exception_handlers
 from hub.api.middleware import RequestIDMiddleware
-from hub.api.routes import health_router, protected_auth_router, public_auth_router
+from hub.api.routes import apps_router, health_router, protected_auth_router, public_auth_router
 from hub.config.settings import Settings, get_settings
 from hub.db.engine import create_db_engine, ensure_wal_mode
 from hub.db.session import OrmSession, create_session_factory
@@ -56,6 +56,7 @@ def create_app(
         dependencies=[Depends(require_authenticated_admin)],
     )
     api_v1_router.include_router(protected_auth_router)
+    api_v1_router.include_router(apps_router)
 
     app.include_router(health_router)
     app.include_router(public_auth_router)
