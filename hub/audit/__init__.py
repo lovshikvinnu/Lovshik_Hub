@@ -1,6 +1,11 @@
 """Audit writing, sanitization, and transaction policy exports."""
 
-from hub.audit.exceptions import AuditError, AuditPersistenceError, AuditValidationError
+from hub.audit.exceptions import (
+    AuditCleanupError,
+    AuditError,
+    AuditPersistenceError,
+    AuditValidationError,
+)
 from hub.audit.sanitizer import (
     REDACTED_VALUE,
     TRUNCATED_VALUE,
@@ -17,6 +22,7 @@ from hub.audit.service import (
 )
 
 __all__ = [
+    "AuditCleanupError",
     "AuditError",
     "AuditPersistenceError",
     "AuditValidationError",

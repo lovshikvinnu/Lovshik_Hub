@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from hub.api.middleware import _request_id_ctx
 from hub.audit import (
     REDACTED_VALUE,
+    AuditCleanupError,
     AuditPersistenceError,
     AuditValidationError,
     AuditWriter,
@@ -478,9 +479,10 @@ def test_record_failure_event_error_boundaries_and_cleanup_resilience(
         ok_close_spy.assert_called_once()
         assert saved_ev.id
 
-        # 7. BaseException is not caught as AuditPersistenceError while close still runs
+        # 7. BaseException is not caught as AuditPersistenceError (even if close fails) while close still runs
         base_exc_session = MagicMock()
         base_exc_session.commit.side_effect = _BaseStop()
+        base_exc_session.close.side_effect = RuntimeError("close failed during BaseException")
         with pytest.raises(_BaseStop):
             record_failure_event(
                 session_factory=lambda: base_exc_session,  # type: ignore[arg-type]
@@ -499,6 +501,60 @@ def test_record_failure_event_error_boundaries_and_cleanup_resilience(
         biz_session.rollback()
     finally:
         biz_session.close()
+
+
+def test_record_failure_event_distinguishes_post_commit_close_failure_from_persistence_failure(
+    audit_session_factory: sessionmaker[OrmSession],
+) -> None:
+    real_session = audit_session_factory()
+    real_close = real_session.close
+    close_err = RuntimeError("pool close error /secret/path/hub.db")
+
+    def failing_close() -> None:
+        real_close()
+        raise close_err
+
+    commit_spy = MagicMock(wraps=real_session.commit)
+    rollback_spy = MagicMock(wraps=real_session.rollback)
+    real_session.commit = commit_spy
+    real_session.rollback = rollback_spy
+    real_session.close = failing_close  # type: ignore[method-assign]
+
+    factory_calls = 0
+
+    def factory() -> OrmSession:
+        nonlocal factory_calls
+        factory_calls += 1
+        return real_session
+
+    with pytest.raises(AuditCleanupError, match="Audit event committed") as exc_info:
+        record_failure_event(
+            session_factory=factory,  # type: ignore[arg-type]
+            actor_type=AuditActorType.ANONYMOUS,
+            actor_id=None,
+            action="auth.login.failed",
+            target_type="session",
+            target_id="anonymous",
+            outcome=AuditOutcome.FAILURE,
+            details={"attempt": 2},
+        )
+
+    assert not isinstance(exc_info.value, AuditPersistenceError)
+    assert exc_info.value.__cause__ is close_err
+    assert "/secret/path/hub.db" not in str(exc_info.value)
+    assert factory_calls == 1
+    commit_spy.assert_called_once()
+    rollback_spy.assert_not_called()
+
+    # Event was actually committed once with no automatic retry or duplicate
+    with audit_session_factory() as reader:
+        rows = reader.scalars(
+            select(AuditEvent).where(AuditEvent.id == exc_info.value.event.id)
+        ).all()
+        assert len(rows) == 1
+        assert rows[0].action == "auth.login.failed"
+        assert rows[0].outcome == AuditOutcome.FAILURE.value
+        assert json.loads(rows[0].details_json) == {"attempt": 2}
 
 
 def test_persisted_events_remain_protected_by_orm_guard_and_sqlite_triggers(

@@ -181,3 +181,4 @@ Every privileged and state-mutating administrative operation MUST produce an imm
 ### Audit Error Handling
 - Invalid inputs or metadata contract violations raise `AuditValidationError` before any database session is opened or mutated.
 - Database persistence errors during independent failure/denied recording are rolled back on the audit session, logged server-side, and raised as `AuditPersistenceError` so callers never falsely treat an unpersisted failure event as recorded.
+- If `commit()` succeeds on the independent audit session and a subsequent `close()` fails, the event is not retried or duplicated; the failure is logged safely and raised distinctly as `AuditCleanupError` (carrying the committed `.event`, separate from `AuditPersistenceError`).

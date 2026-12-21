@@ -30,7 +30,11 @@ import uuid
 from sqlalchemy.orm import sessionmaker
 
 from hub.api.middleware import get_request_id
-from hub.audit.exceptions import AuditPersistenceError, AuditValidationError
+from hub.audit.exceptions import (
+    AuditCleanupError,
+    AuditPersistenceError,
+    AuditValidationError,
+)
 from hub.audit.sanitizer import serialize_audit_details
 from hub.db.models.audit_event import AuditActorType, AuditEvent, AuditOutcome
 from hub.db.session import OrmSession, get_session_factory
@@ -228,14 +232,14 @@ def record_failure_event(
     )
 
     audit_session: OrmSession | None = None
-    primary_error: Exception | None = None
+    committed = False
     try:
         active_factory = get_session_factory() if session_factory is None else session_factory
         audit_session = active_factory()
         audit_session.add(event)
         audit_session.commit()
+        committed = True
     except Exception as exc:
-        primary_error = exc
         if audit_session is not None:
             try:
                 audit_session.rollback()
@@ -255,8 +259,11 @@ def record_failure_event(
                     "Failed to close independent audit session (action=%s)",
                     event.action,
                 )
-                if primary_error is None:
-                    raise AuditPersistenceError("Failed to finalize audit session.") from close_exc
+                if committed:
+                    raise AuditCleanupError(
+                        "Audit event committed, but failed to close audit session.",
+                        event=event,
+                    ) from close_exc
 
     return event
 
