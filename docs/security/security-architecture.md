@@ -27,13 +27,14 @@ Browser authentication uses **server-side session records** stored in SQLite (`s
 
 | Control | Baseline Specification |
 | :--- | :--- |
-| **Cookie Flags** | `HttpOnly=true`, `SameSite=Lax`, `Secure=true` in production |
-| **Session Store** | Server-side session records in SQLite (opaque cryptographically random session ID; hashed or high-entropy token reference) |
-| **Absolute Lifetime** | **12 hours** (`43200` seconds) maximum from login; non-extendable |
-| **Idle Timeout** | **30 minutes** (`1800` seconds) configurable idle expiration (`last_seen_at` sliding check) |
-| **Password Hashing** | **Argon2id** |
-| **CSRF Protection** | Required for all cookie-authenticated state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding `POST /api/v1/auth/login`) via CSRF token header (`X-CSRF-Token`) bound to the active session |
-| **Session Invalidation** | Logout deletes/revokes the active session; password rotation revokes **all** existing sessions for the account |
+| **Cookie Flags** | `HttpOnly=true`, `SameSite=Lax`, `Secure=true` in production (`path=/`, cookie name from `Settings.cookie_name`) |
+| **Session Store** | Server-side session records in SQLite (`sessions` table storing SHA-256 hashes of opaque 256-bit URL-safe session and CSRF tokens; raw session token never stored or returned in JSON) |
+| **Absolute Lifetime** | **12 hours** (`43200` seconds) maximum from login; non-extendable by activity |
+| **Idle Timeout** | **30 minutes** (`1800` seconds) configurable idle expiration (`last_seen_at` sliding check updated on valid authenticated requests) |
+| **Password Hashing & Policy** | **Argon2id** (`argon2-cffi` defaults); 12–128 characters, non-empty/non-whitespace, no NUL bytes, no silent truncation; constant-time verification with dummy-hash timing equalization |
+| **CSRF Protection** | Required via `X-CSRF-Token` header on all cookie-authenticated state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding `POST /api/v1/auth/login`); hashed with SHA-256 and verified via `hmac.compare_digest` |
+| **Session Invalidation** | Logout revokes the active session (`revoked_at`) and clears the cookie with matching attributes; password rotation revokes **all** unrevoked sessions for the account |
+| **Default-Deny Policy** | Centralized `ApiV1AuthMiddleware` + `/api/v1` router dependency require an active admin session for all `/api/v1/*` paths (including unknown/method/trailing-slash variants), except exact `POST /api/v1/auth/login` and unversioned `GET /health` |
 
 ### 2.2 Local Development `Secure` Cookie Strategy
 - **`Secure=true` is mandatory in production** and must never be silently disabled in production deployments.
@@ -61,15 +62,20 @@ The initial admin account is provisioned exclusively via a local CLI command ind
   `python -m hub.cli admin rotate-password --username <username>`
 
 ### 3.2 Behavioral Rules
-1. **Interactive Secret Input:** Both commands MUST prompt interactively for the password (and confirmation) using masked terminal input (`getpass`). Plaintext `--password` CLI flags are **forbidden** so credentials never appear in shell history, process lists, or logs.
-2. **No Default Credentials:** Lovshik Hub ships with zero built-in/default username or password.
-3. **Argon2id Hashing:** Passwords are validated for minimum policy requirements and hashed with **Argon2id** before storage.
+1. **Interactive Secret Input:** Both commands prompt interactively for the password and confirmation using masked terminal input (`getpass`). Plaintext `--password` CLI flags are **rejected** by `argparse` so credentials never appear in shell history, process lists, or logs.
+2. **No Default Credentials & Password Policy:** Lovshik Hub ships with zero built-in/default username or password. Passwords must be 12–128 characters, non-empty/non-whitespace, free of NUL bytes, and are never silently truncated; usernames must match `^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$`.
+3. **Argon2id Hashing:** Passwords are validated for minimum policy requirements and hashed with **Argon2id** (`argon2-cffi` defaults) before storage.
 4. **First-Admin-Only Creation (`bootstrap`):**
-   - Succeeds **only when zero admin users exist** in the database.
-   - If an admin account already exists, `bootstrap` MUST exit with a non-zero status code and refuse to create or overwrite an account, directing the operator to `rotate-password`.
+   - Succeeds **only when zero admin users exist** in the database (enforced by application check and `uq_users_single_admin_m1`).
+   - If an admin account already exists, `bootstrap` exits with status `1` and refuses to create or overwrite an account, directing the operator to `rotate-password`.
 5. **Password Rotation (`rotate-password`):**
-   - Verifies the target admin account exists, hashes the new password with **Argon2id**, updates the credential record, and **immediately revokes all existing server-side sessions** for that user.
-6. **Audit Events:** Both `bootstrap` and `rotate-password` emit immutable audit events (`auth.admin.bootstrapped`, `auth.admin.password_rotated`) without logging credential material.
+   - Verifies the target admin account exists and is active, hashes the new password with **Argon2id**, updates `password_hash` and `updated_at`, and **immediately revokes all existing unrevoked sessions** (`revoked_at`) in the same atomic transaction.
+6. **Audit Events:** Both `bootstrap` and `rotate-password` emit immutable audit events (`auth.admin.bootstrapped`, `auth.admin.password_rotated`) atomically with `actor_type="cli"`, `actor_id="local-cli"`, `source_ip=None`, `request_id=None`, without logging credential material.
+
+### 3.3 M1 Login & Logout Audit Actions (`hub/auth/`)
+- `auth.login.success`: Recorded atomically in the login transaction (`actor_type="admin"`, `actor_id=<user.id>`, `target_type="user"`, `target_id=<user.id>`, ASGI peer `source_ip` without trusting `X-Forwarded-For`).
+- `auth.login.failed`: Recorded via `record_failure_event()` in an independent audit transaction (`actor_type="anonymous"`, `actor_id=None`, `target_type="user"`, `target_id="authentication"`, generic `details={"reason":"invalid_credentials"}` with zero submitted username/password leakage).
+- `auth.logout`: Recorded atomically with session `revoked_at` update (`actor_type="admin"`, `actor_id=<user.id>`, `target_type="session"`, `target_id=<session.id>`).
 
 ---
 

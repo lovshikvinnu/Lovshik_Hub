@@ -38,10 +38,16 @@ All collections use plural lowercase nouns (`kebab-case` for multi-word paths):
 ### 3.1 Authentication & Access
 | Method | Path | Target Milestone | Min Role (M2+) | Purpose |
 | :--- | :--- | :---: | :---: | :--- |
-| `POST` | `/api/v1/auth/login` | M1 | Public | Authenticate with Argon2id-verified credentials; issue session cookie + CSRF token |
-| `POST` | `/api/v1/auth/logout` | M1 | Authenticated | Invalidate server-side session and clear cookie |
-| `GET` | `/api/v1/auth/me` | M1 | Authenticated | Return current authenticated identity and session metadata |
-| `GET` / `POST` / `DELETE` | `/api/v1/users`, `/api/v1/tokens` | M2 | `admin` | Multi-user RBAC and scoped CI token management |
+| `POST` | `/api/v1/auth/login` | M1 | Public | Authenticate with Argon2id-verified credentials; issue `HttpOnly`, `SameSite=Lax`, `Secure` (prod) session cookie + one-time `csrf_token` |
+| `POST` | `/api/v1/auth/logout` | M1 | Authenticated | Require valid session + `X-CSRF-Token`; revoke server-side session (`auth.logout`) and clear cookie |
+| `GET` | `/api/v1/auth/me` | M1 | Authenticated | Return authenticated user profile (`id`, `username`, `role`, `is_active`, timestamps) and safe session metadata (`id`, `created_at`, `last_seen_at`, `expires_at`) without hashes or tokens |
+| `GET` / `POST` / `DELETE` | `/api/v1/users`, `/api/v1/tokens` | M2 | `admin` | Multi-user RBAC and scoped CI token management *(deferred to M2)* |
+
+#### M1 Authentication Contract Details (Implemented in T4)
+- **Default-Deny Enforcement:** All `/api/v1/*` paths (including alternate HTTP methods and trailing-slash variants such as `GET /api/v1/auth/login` or `POST /api/v1/auth/login/`) require an authenticated active admin session and return RFC 9457 `401 AUTH_REQUIRED` unless exact `POST /api/v1/auth/login`. Unversioned `GET /health` remains public (`{"status": "ok"}`).
+- **`POST /api/v1/auth/login`:** Accepts `{"username": "...", "password": "..."}` (`extra="forbid"`). Returns HTTP `200` with `{"user": {...}, "csrf_token": "...", "expires_at": "..."}` and sets the `Settings.cookie_name` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` in production, `path="/"`). Invalid usernames, wrong passwords, or inactive accounts all return generic RFC 9457 `401 AUTH_INVALID_CREDENTIALS` (`"Invalid username or password."`).
+- **`POST /api/v1/auth/logout`:** Requires valid session cookie + `X-CSRF-Token` header (`403 CSRF_VALIDATION_FAILED` when missing/invalid). Revokes the session (`revoked_at`), records `auth.logout` atomically, deletes the cookie with matching attributes, and returns HTTP `200` (`{"status": "logged_out"}`).
+- **`GET /api/v1/auth/me`:** Requires valid session cookie (no CSRF header on `GET`/`HEAD`), updates `last_seen_at` without extending `expires_at`, and returns `{"user": {...}, "session": {...}}`.
 
 ### 3.2 Application Registry & Overrides (`M1` Core + `M2` Overrides)
 | Method | Path | Target Milestone | Min Role (M2+) | Purpose |
