@@ -232,22 +232,32 @@ def authenticate_login(
         ip_address=source_ip,
         user_agent=trimmed_ua,
     )
-    db.add(session_record)
-    db.flush()
+    try:
+        db.add(session_record)
+        db.flush()
 
-    record_event(
-        db,
-        actor_type=AuditActorType.ADMIN,
-        actor_id=user.id,
-        action="auth.login.success",
-        target_type="user",
-        target_id=user.id,
-        outcome=AuditOutcome.SUCCESS,
-        request_id=request_id,
-        source_ip=source_ip,
-        details={"session_id": session_record.id, "username": user.username},
-    )
-    db.commit()
+        record_event(
+            db,
+            actor_type=AuditActorType.ADMIN,
+            actor_id=user.id,
+            action="auth.login.success",
+            target_type="user",
+            target_id=user.id,
+            outcome=AuditOutcome.SUCCESS,
+            request_id=request_id,
+            source_ip=source_ip,
+            details={"session_id": session_record.id, "username": user.username},
+        )
+        db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            logger.exception(
+                "Failed to roll back login session after persistence failure (request_id=%s).",
+                request_id,
+            )
+        raise
 
     return LoginSuccess(
         user=user,

@@ -34,7 +34,7 @@ Browser authentication uses **server-side session records** stored in SQLite (`s
 | **Password Hashing & Policy** | **Argon2id** (`argon2-cffi` defaults); 12–128 characters, non-empty/non-whitespace, no NUL bytes, no silent truncation; constant-time verification with dummy-hash timing equalization |
 | **CSRF Protection** | Required via `X-CSRF-Token` header on all cookie-authenticated state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding `POST /api/v1/auth/login`); hashed with SHA-256 and verified via `hmac.compare_digest` |
 | **Session Invalidation** | Logout revokes the active session (`revoked_at`) and clears the cookie with matching attributes; password rotation revokes **all** unrevoked sessions for the account |
-| **Default-Deny Policy** | Centralized `ApiV1AuthMiddleware` + `/api/v1` router dependency require an active admin session for all `/api/v1/*` paths (including unknown/method/trailing-slash variants), except exact `POST /api/v1/auth/login` and unversioned `GET /health` |
+| **Default-Deny Policy** | Centralized `ApiV1AuthMiddleware` + `/api/v1` router dependency require an active admin session for all HTTP endpoints (including unversioned paths, unknown routes, alternate methods, and trailing-slash variants), except exact `POST /api/v1/auth/login` and exact `GET /health` |
 
 ### 2.2 Local Development `Secure` Cookie Strategy
 - **`Secure=true` is mandatory in production** and must never be silently disabled in production deployments.

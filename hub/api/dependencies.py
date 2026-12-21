@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+import logging
 
-from fastapi import Depends, Request
+from fastapi import Request
 from sqlalchemy.orm import sessionmaker
 
+from hub.api.middleware import get_request_id
 from hub.auth.service import validate_session_and_csrf
 from hub.config.settings import Settings, get_settings
 from hub.db.models.session import Session
 from hub.db.models.user import User
 from hub.db.session import OrmSession, get_db, yield_db_session
+
+logger = logging.getLogger(__name__)
 
 CSRF_HEADER_NAME = "X-CSRF-Token"
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -70,6 +74,52 @@ def get_request_db(request: Request) -> Iterator[OrmSession]:
     yield from get_db()
 
 
+def finalize_request_db(
+    db_gen: Iterator[OrmSession],
+    *,
+    primary_error: BaseException | None,
+    request_id: str | None,
+) -> None:
+    """Finalize ``db_gen`` once, ensuring rollback on error without masking ``primary_error``."""
+    if primary_error is not None:
+        try:
+            db_gen.throw(primary_error)  # type: ignore[attr-defined]
+        except BaseException as exc:
+            if exc is not primary_error:
+                logger.exception(
+                    "Database session cleanup failed after error for request_id=%s",
+                    request_id,
+                )
+        finally:
+            try:
+                db_gen.close()  # type: ignore[attr-defined]
+            except Exception:
+                logger.exception(
+                    "Database generator close failed after error for request_id=%s",
+                    request_id,
+                )
+        return
+
+    try:
+        next(db_gen)
+    except StopIteration:
+        return
+    except Exception:
+        logger.exception(
+            "Database session cleanup failed for request_id=%s",
+            request_id,
+        )
+        raise
+    finally:
+        try:
+            db_gen.close()  # type: ignore[attr-defined]
+        except Exception:
+            logger.exception(
+                "Database generator close failed for request_id=%s",
+                request_id,
+            )
+
+
 def authenticate_request(
     request: Request,
     db: OrmSession,
@@ -93,13 +143,25 @@ def authenticate_request(
     return auth
 
 
-def require_authenticated_admin(
-    request: Request,
-    db: OrmSession = Depends(get_request_db),
-) -> AuthenticatedAdmin:
+def require_authenticated_admin(request: Request) -> AuthenticatedAdmin:
     """FastAPI dependency requiring an active authenticated admin session (and CSRF)."""
     cached = getattr(request.state, "auth", None)
     if isinstance(cached, AuthenticatedAdmin):
         return cached
+
     settings = get_app_settings(request)
-    return authenticate_request(request, db, settings=settings)
+    request_id = get_request_id(request)
+    db_gen = get_request_db(request)
+    primary_error: BaseException | None = None
+    try:
+        db = next(db_gen)
+        return authenticate_request(request, db, settings=settings)
+    except BaseException as exc:
+        primary_error = exc
+        raise
+    finally:
+        finalize_request_db(
+            db_gen,
+            primary_error=primary_error,
+            request_id=request_id,
+        )

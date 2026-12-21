@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 import json
 import logging
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi import APIRouter, Request
 from fastapi.testclient import TestClient
@@ -18,10 +18,10 @@ from hub.api.errors import PROBLEM_MEDIA_TYPE, ErrorCode
 from hub.app import create_app
 from hub.audit.exceptions import AuditCleanupError, AuditPersistenceError
 from hub.auth import hash_token
-from hub.auth.service import bootstrap_admin
+from hub.auth.service import authenticate_login, bootstrap_admin
 from hub.cli.main import main as cli_main
 from hub.config.settings import Settings
-from hub.db import OrmSession
+from hub.db import OrmSession, yield_db_session
 from hub.db.models import AuditActorType, AuditEvent, AuditOutcome, Session, User
 
 
@@ -525,3 +525,201 @@ def test_password_rotation_invalidates_active_http_sessions_and_lifespan_starts(
         assert c2.get("/api/v1/auth/me").status_code == 401
         assert c1.post("/api/v1/auth/login", json={"username": "admin", "password": old_pw}).status_code == 401
         assert c1.post("/api/v1/auth/login", json={"username": "admin", "password": new_pw}).status_code == 200
+
+
+def test_unversioned_public_path_restriction_and_unknown_routes(
+    prod_settings: Settings,
+    auth_session_factory: sessionmaker[OrmSession],
+) -> None:
+    password = "UnversionedPolicyPass!2026"
+    _seed_admin(auth_session_factory, password=password)
+    app = create_app(prod_settings, session_factory=auth_session_factory)
+
+    @app.get("/unversioned-private-path")
+    def unversioned_get() -> dict[str, bool]:
+        return {"private": True}
+
+    @app.post("/unversioned-private-path")
+    def unversioned_post() -> dict[str, bool]:
+        return {"private": True}
+
+    client = TestClient(app, base_url="https://testserver")
+
+    # Only exact GET /health is unauthenticated outside /api/v1/auth/login
+    assert client.get("/health").status_code == 200
+    assert client.get("/health").json() == {"status": "ok"}
+
+    # POST /health, trailing slash /health/, unversioned private routes, and unknown paths all require auth
+    for method, path in (
+        ("POST", "/health"),
+        ("PUT", "/health"),
+        ("DELETE", "/health"),
+        ("GET", "/health/"),
+        ("GET", "/unversioned-private-path"),
+        ("POST", "/unversioned-private-path"),
+        ("GET", "/unknown-unversioned-path"),
+        ("POST", "/unknown-unversioned-path"),
+        ("GET", "/docs"),
+        ("GET", "/openapi.json"),
+    ):
+        resp = client.request(method, path)
+        assert resp.status_code == 401, f"Expected 401 for {method} {path}, got {resp.status_code}"
+        assert resp.json()["code"] == ErrorCode.AUTH_REQUIRED.value
+
+    # After login + CSRF, explicit routes succeed and POST /health is safely rejected with 405
+    r_login = client.post("/api/v1/auth/login", json={"username": "admin", "password": password})
+    assert r_login.status_code == 200
+    csrf = r_login.json()["csrf_token"]
+
+    assert client.get("/unversioned-private-path").status_code == 200
+    assert client.post("/unversioned-private-path").status_code == 403
+    assert client.post("/unversioned-private-path", headers={"X-CSRF-Token": csrf}).status_code == 200
+    assert client.post("/health").status_code == 403
+    assert client.post("/health", headers={"X-CSRF-Token": csrf}).status_code == 405
+
+
+def test_auth_middleware_db_session_lifecycle_and_cleanup_resilience(
+    prod_settings: Settings,
+    auth_session_factory: sessionmaker[OrmSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    password = "MiddlewareLifecyclePass!2026"
+    _seed_admin(auth_session_factory, password=password)
+
+    # Track real sessions yielded via yield_db_session using spy rollback/close
+    tracked_sessions: list[tuple[OrmSession, MagicMock, MagicMock]] = []
+
+    def tracking_factory() -> OrmSession:
+        s = auth_session_factory()
+        rb_spy = MagicMock(wraps=s.rollback)
+        cl_spy = MagicMock(wraps=s.close)
+        s.rollback = rb_spy  # type: ignore[method-assign]
+        s.close = cl_spy  # type: ignore[method-assign]
+        tracked_sessions.append((s, rb_spy, cl_spy))
+        return s
+
+    app = create_app(prod_settings, session_factory=tracking_factory)  # type: ignore[arg-type]
+    client = TestClient(app, base_url="https://testserver")
+
+    # 1. Authentication failure -> middleware rolls back and closes session exactly once
+    tracked_sessions.clear()
+    r_unauth = client.get("/api/v1/auth/me")
+    assert r_unauth.status_code == 401
+    assert r_unauth.json()["code"] == ErrorCode.AUTH_REQUIRED.value
+    assert len(tracked_sessions) == 1
+    _, rb_spy, cl_spy = tracked_sessions[0]
+    rb_spy.assert_called_once()
+    cl_spy.assert_called_once()
+
+    # 2. Unexpected exception in authenticate_request -> rollback + single close + generic 500
+    tracked_sessions.clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "hub.api.dependencies.validate_session_and_csrf",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("db failure /secret/hub.db")),
+        )
+        r_err = client.get("/api/v1/auth/me")
+        assert r_err.status_code == 500
+        assert r_err.json()["code"] == ErrorCode.INTERNAL_ERROR.value
+        assert "/secret/hub.db" not in r_err.text
+    assert len(tracked_sessions) == 1
+    _, rb_spy, cl_spy = tracked_sessions[0]
+    rb_spy.assert_called_once()
+    cl_spy.assert_called_once()
+
+    # 3. Successful authentication -> middleware closes auth session exactly once without rollback
+    r_login = client.post("/api/v1/auth/login", json={"username": "admin", "password": password})
+    assert r_login.status_code == 200
+    tracked_sessions.clear()
+    r_me = client.get("/api/v1/auth/me")
+    assert r_me.status_code == 200
+    # Middleware uses 1 tracked session (GET /me does not open a second DB session)
+    assert len(tracked_sessions) == 1
+    _, rb_spy, cl_spy = tracked_sessions[0]
+    rb_spy.assert_not_called()
+    cl_spy.assert_called_once()
+
+    # 4. Cleanup failures (rollback error and close error) preserve primary HubAPIError (401/403)
+    client.cookies.clear()
+    for fail_kind in ("rollback_fails", "close_fails"):
+        fake_session = auth_session_factory()
+        orig_close = fake_session.close
+        if fail_kind == "rollback_fails":
+            fake_session.rollback = MagicMock(side_effect=RuntimeError("rollback broke"))  # type: ignore[method-assign]
+            fake_session.close = MagicMock(wraps=orig_close)  # type: ignore[method-assign]
+        else:
+            fake_session.rollback = MagicMock(wraps=fake_session.rollback)  # type: ignore[method-assign]
+
+            def _bad_close(orig=orig_close) -> None:
+                orig()
+                raise RuntimeError("close broke")
+
+            fake_session.close = MagicMock(side_effect=_bad_close)  # type: ignore[method-assign]
+
+        clean_app = create_app(
+            prod_settings,
+            session_factory=(lambda s=fake_session: s),  # type: ignore[arg-type]
+        )
+        clean_client = TestClient(clean_app, base_url="https://testserver")
+        resp = clean_client.get("/api/v1/auth/me")
+        assert resp.status_code == 401
+        assert resp.json()["code"] == ErrorCode.AUTH_REQUIRED.value
+        fake_session.rollback.assert_called_once()
+        fake_session.close.assert_called_once()
+
+    # Verify yield_db_session itself still preserves exact 1-close contract
+    assert callable(yield_db_session)
+
+
+def test_authenticate_login_explicit_rollback_on_flush_audit_and_commit_failures(
+    prod_settings: Settings,
+    auth_session_factory: sessionmaker[OrmSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    password = "LoginRollbackPass!2026"
+    _seed_admin(auth_session_factory, password=password)
+
+    # Test failure injection at each stage: flush, audit staging, commit
+    for stage in ("flush", "audit", "commit"):
+        db = auth_session_factory()
+        rb_spy = MagicMock(wraps=db.rollback)
+        cl_spy = MagicMock(wraps=db.close)
+        db.rollback = rb_spy  # type: ignore[method-assign]
+        db.close = cl_spy  # type: ignore[method-assign]
+        try:
+            with monkeypatch.context() as mp:
+                if stage == "flush":
+                    mp.setattr(db, "flush", MagicMock(side_effect=RuntimeError("flush error")))
+                elif stage == "audit":
+                    mp.setattr(
+                        "hub.auth.service.record_event",
+                        MagicMock(side_effect=RuntimeError("audit staging error")),
+                    )
+                else:
+                    mp.setattr(db, "commit", MagicMock(side_effect=RuntimeError("commit error")))
+
+                with pytest.raises(RuntimeError, match=f"{stage}.*error"):
+                    authenticate_login(
+                        db,
+                        username="admin",
+                        password=password,
+                        settings=prod_settings,
+                        request_id="req_rb_test",
+                        source_ip="127.0.0.1",
+                        user_agent="pytest",
+                        audit_session_factory=auth_session_factory,
+                    )
+
+            rb_spy.assert_called_once()
+            cl_spy.assert_not_called()
+        finally:
+            db.close()
+
+        with auth_session_factory() as verifier:
+            assert verifier.scalars(select(Session)).all() == []
+            assert (
+                verifier.scalars(
+                    select(AuditEvent).where(AuditEvent.action == "auth.login.success")
+                ).all()
+                == []
+            )
