@@ -1,0 +1,477 @@
+"""Restricted local Unix socket execution agent server.
+
+Plane-separation rule: this module must NEVER import FastAPI, Starlette,
+``hub.api.*``, or ``hub.db.engine``.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import errno
+import fcntl
+import logging
+import os
+from pathlib import Path
+import signal
+import socket
+import stat
+import struct
+import threading
+import time
+from typing import Any
+
+from pydantic import ValidationError
+
+from hub.agent.docker_inspect import DockerInspector, DockerUnavailableError
+from hub.agent.protocol import (
+    MAX_REQUEST_BYTES,
+    MAX_RESPONSE_BYTES,
+    AgentErrorCode,
+    AgentErrorPayload,
+    AgentOp,
+    AgentRequest,
+    AgentResponse,
+    InspectStackParams,
+    PingParams,
+    ProtocolError,
+    read_frame,
+    write_frame,
+)
+from hub.config.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+_PEERCRED_STRUCT = struct.Struct("3i")
+
+
+class AgentAlreadyRunningError(RuntimeError):
+    """Raised when another execution agent holds the runtime lock or live socket."""
+
+
+class AgentSecurityError(RuntimeError):
+    """Raised when socket path, parent directory, or configuration fails security checks."""
+
+
+@dataclass(frozen=True)
+class AgentServerConfig:
+    """Validated runtime configuration for ``AgentServer``."""
+
+    socket_path: Path
+    runtime_dir: Path
+    env: str = "production"
+    allowed_peer_uids: frozenset[int] = frozenset()
+    request_read_timeout_s: float = 5.0
+    max_concurrent_connections: int = 8
+
+    def __post_init__(self) -> None:
+        if self.env not in ("production", "development"):
+            raise ValueError(f"Unsupported HUB_ENV value: {self.env!r}.")
+        if self.env == "production" and not self.allowed_peer_uids:
+            raise AgentSecurityError(
+                "HUB_AGENT_ALLOWED_PEER_UID must be configured when HUB_ENV=production."
+            )
+        if not self.allowed_peer_uids:
+            raise AgentSecurityError("allowed_peer_uids must not be empty.")
+        if self.max_concurrent_connections < 1:
+            raise ValueError("max_concurrent_connections must be >= 1.")
+        if self.request_read_timeout_s <= 0:
+            raise ValueError("request_read_timeout_s must be > 0.")
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> AgentServerConfig:
+        """Build a fail-closed ``AgentServerConfig`` from ``Settings``."""
+        if settings.agent_allowed_peer_uid is None:
+            if settings.env == "production":
+                raise AgentSecurityError(
+                    "HUB_AGENT_ALLOWED_PEER_UID must be set when HUB_ENV=production."
+                )
+            allowed_uids = frozenset({os.getuid()})
+        else:
+            allowed_uids = frozenset({settings.agent_allowed_peer_uid})
+        return cls(
+            socket_path=settings.agent_socket_path,
+            runtime_dir=settings.agent_runtime_dir,
+            env=settings.env,
+            allowed_peer_uids=allowed_uids,
+        )
+
+
+def _get_peer_uid(conn: socket.socket) -> int:
+    raw = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEERCRED_STRUCT.size)
+    _pid, uid, _gid = _PEERCRED_STRUCT.unpack(raw)
+    return uid
+
+
+def _ensure_secure_socket_dir(parent: Path, *, env: str) -> None:
+    expected_mode = 0o750 if env == "production" else 0o700
+    if not os.path.lexists(parent):
+        os.makedirs(parent, mode=expected_mode, exist_ok=True)
+        os.chmod(parent, expected_mode)
+        return
+
+    st = os.lstat(parent)
+    if not stat.S_ISDIR(st.st_mode):
+        raise AgentSecurityError(
+            f"Agent socket parent directory must be a real directory (not a symlink): {parent}"
+        )
+    mode = stat.S_IMODE(st.st_mode)
+    if (mode & 0o027) != 0:
+        raise AgentSecurityError(
+            f"Agent socket parent directory has unsafe permissions ({oct(mode)}): {parent}"
+        )
+
+
+def _cleanup_stale_socket(socket_path: Path) -> None:
+    if not os.path.lexists(socket_path):
+        return
+    st = os.lstat(socket_path)
+    if not stat.S_ISSOCK(st.st_mode):
+        raise AgentSecurityError(
+            f"Refusing to remove non-socket file at agent socket path: {socket_path}"
+        )
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(0.5)
+    try:
+        probe.connect(str(socket_path))
+    except ConnectionRefusedError:
+        os.unlink(socket_path)
+    except OSError as exc:
+        if exc.errno == errno.ECONNREFUSED:
+            os.unlink(socket_path)
+        else:
+            raise AgentSecurityError(
+                f"Unable to verify stale socket state at {socket_path}."
+            ) from exc
+    else:
+        raise AgentAlreadyRunningError(
+            f"Another agent instance is already listening on {socket_path}."
+        )
+    finally:
+        probe.close()
+
+
+def _acquire_runtime_lock(runtime_dir: Path) -> int:
+    if not os.path.lexists(runtime_dir):
+        os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
+        os.chmod(runtime_dir, 0o700)
+    else:
+        st = os.lstat(runtime_dir)
+        if not stat.S_ISDIR(st.st_mode):
+            raise AgentSecurityError(
+                f"Agent runtime_dir must be a real directory (not a symlink): {runtime_dir}"
+            )
+
+    lock_path = runtime_dir / "agent.lock"
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+            raise AgentAlreadyRunningError(
+                f"Another agent instance already holds lock {lock_path}."
+            ) from exc
+        raise
+    return fd
+
+
+class AgentServer:
+    """Restricted Unix socket JSON-RPC server supporting ``ping`` and ``inspect_stack``."""
+
+    def __init__(
+        self,
+        config: AgentServerConfig,
+        inspector: DockerInspector | Any | None = None,
+    ) -> None:
+        self.config = config
+        self._inspector = DockerInspector() if inspector is None else inspector
+        self._lock_fd: int | None = None
+        self._listen_sock: socket.socket | None = None
+        self._socket_identity: tuple[int, int] | None = None
+        self._stop_event = threading.Event()
+        self._conn_semaphore = threading.BoundedSemaphore(config.max_concurrent_connections)
+        self._executor: ThreadPoolExecutor | None = None
+
+    def bind(self) -> None:
+        """Acquire lock, validate directories, handle stale socket, and bind securely."""
+        if self._listen_sock is not None:
+            return
+
+        lock_fd = _acquire_runtime_lock(self.config.runtime_dir)
+        sock: socket.socket | None = None
+        try:
+            _ensure_secure_socket_dir(self.config.socket_path.parent, env=self.config.env)
+            _cleanup_stale_socket(self.config.socket_path)
+
+            expected_mode = 0o660 if self.config.env == "production" else 0o600
+            bind_umask = 0o117 if self.config.env == "production" else 0o177
+
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            # Zero bind-time permission race: narrow umask around bind() before starting workers.
+            old_umask = os.umask(bind_umask)
+            try:
+                sock.bind(str(self.config.socket_path))
+            finally:
+                os.umask(old_umask)
+
+            os.chmod(self.config.socket_path, expected_mode)
+            st_after = os.lstat(self.config.socket_path)
+            if (
+                not stat.S_ISSOCK(st_after.st_mode)
+                or (stat.S_IMODE(st_after.st_mode) & 0o007) != 0
+            ):
+                raise AgentSecurityError("Bound agent socket failed permission verification.")
+
+            sock.listen(self.config.max_concurrent_connections * 2)
+            sock.settimeout(0.25)
+
+            self._lock_fd = lock_fd
+            self._listen_sock = sock
+            self._socket_identity = (st_after.st_dev, st_after.st_ino)
+        except Exception:
+            if sock is not None:
+                sock.close()
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(lock_fd)
+            raise
+
+    def request_stop(self) -> None:
+        """Signal the accept loop to stop cleanly."""
+        self._stop_event.set()
+
+    def close(self) -> None:
+        """Shut down listening socket, executor, owned socket file, and runtime lock."""
+        self._stop_event.set()
+        if self._listen_sock is not None:
+            try:
+                self._listen_sock.close()
+            except OSError:
+                pass
+            self._listen_sock = None
+
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=False)
+            self._executor = None
+
+        if self._socket_identity is not None:
+            try:
+                st = os.lstat(self.config.socket_path)
+                if (st.st_dev, st.st_ino) == self._socket_identity:
+                    os.unlink(self.config.socket_path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.exception("Failed to unlink agent socket during shutdown.")
+            self._socket_identity = None
+
+        if self._lock_fd is not None:
+            try:
+                fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(self._lock_fd)
+            except OSError:
+                pass
+            self._lock_fd = None
+
+    def serve_forever(self) -> None:
+        """Bind (if needed) and process connections until ``request_stop()`` is called."""
+        self.bind()
+        assert self._listen_sock is not None
+        self._executor = ThreadPoolExecutor(
+            max_workers=self.config.max_concurrent_connections,
+            thread_name_prefix="hub-agent-worker",
+        )
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    conn, _addr = self._listen_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError as exc:
+                    if self._stop_event.is_set() or exc.errno == errno.EBADF:
+                        break
+                    logger.warning("Agent accept error (errno=%s).", exc.errno)
+                    continue
+
+                if not self._conn_semaphore.acquire(blocking=False):
+                    logger.warning("Agent max concurrent connections reached; closing connection.")
+                    conn.close()
+                    continue
+
+                self._executor.submit(self._handle_connection_guarded, conn)
+        finally:
+            self.close()
+
+    def _handle_connection_guarded(self, conn: socket.socket) -> None:
+        try:
+            self._handle_connection(conn)
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            self._conn_semaphore.release()
+
+    def _handle_connection(self, conn: socket.socket) -> None:
+        try:
+            peer_uid = _get_peer_uid(conn)
+        except OSError:
+            logger.warning("Failed to read SO_PEERCRED; closing connection.")
+            return
+
+        if peer_uid not in self.config.allowed_peer_uids:
+            logger.warning("Rejected unauthorized peer UID=%d on agent socket.", peer_uid)
+            return
+
+        conn.settimeout(self.config.request_read_timeout_s)
+        try:
+            raw_payload = read_frame(conn, max_bytes=MAX_REQUEST_BYTES)
+        except (ProtocolError, OSError):
+            logger.warning("Rejected invalid or oversized IPC request frame from UID=%d.", peer_uid)
+            return
+
+        started = time.monotonic()
+        raw_req_id = raw_payload.get("request_id")
+        fallback_req_id = (
+            raw_req_id
+            if isinstance(raw_req_id, str) and 1 <= len(raw_req_id) <= 64
+            else "unknown"
+        )
+
+        try:
+            request = AgentRequest.model_validate(raw_payload)
+        except ValidationError:
+            response = AgentResponse(
+                request_id=fallback_req_id,
+                ok=False,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.INVALID_REQUEST,
+                    phase="validation",
+                    retryable=False,
+                    message="Invalid agent request payload.",
+                ),
+            )
+            self._try_write_response(conn, response)
+            return
+
+        response = self._dispatch(request, started)
+        self._try_write_response(conn, response)
+
+    def _try_write_response(self, conn: socket.socket, response: AgentResponse) -> None:
+        try:
+            write_frame(conn, response, max_bytes=MAX_RESPONSE_BYTES)
+        except (ProtocolError, OSError):
+            logger.warning(
+                "Failed to write IPC response (request_id=%s).",
+                response.request_id,
+            )
+
+    def _dispatch(self, request: AgentRequest, started: float) -> AgentResponse:
+        def _elapsed_ms() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        try:
+            if request.op == AgentOp.PING.value:
+                try:
+                    PingParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for ping.",
+                        ),
+                    )
+                result = self._inspector.ping()
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.INSPECT_STACK.value:
+                try:
+                    params = InspectStackParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for inspect_stack.",
+                        ),
+                    )
+                result = self._inspector.inspect_stack(params)
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.UNSUPPORTED_OPERATION,
+                    phase="preflight",
+                    retryable=False,
+                    message=f"Operation is not supported: {request.op}",
+                ),
+            )
+        except DockerUnavailableError:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.DOCKER_UNAVAILABLE,
+                    phase="preflight",
+                    retryable=True,
+                    message="Docker daemon is unavailable.",
+                ),
+            )
+        except Exception:
+            logger.exception(
+                "Unhandled agent error (op=%s, request_id=%s).",
+                request.op,
+                request.request_id,
+            )
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.INTERNAL_ERROR,
+                    phase="agent_error",
+                    retryable=False,
+                    message="An internal execution agent error occurred.",
+                ),
+            )
+
+
+def install_signal_handlers(server: AgentServer) -> None:
+    """Attach SIGTERM and SIGINT handlers for graceful shutdown."""
+
+    def _handle_signal(_signum: int, _frame: object) -> None:
+        server.request_stop()
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
