@@ -186,3 +186,23 @@ def test_protocol_models_validation_and_error_redaction() -> None:
     # Valid JSON dump round-trip
     resp = AgentResponse(request_id="r1", ok=False, duration_ms=5, error=err)
     assert json.loads(resp.model_dump_json())["error"]["details"]["password"] == REDACTED_VALUE
+
+
+def test_deeply_nested_json_raises_protocol_error_not_recursion_error() -> None:
+    nested = ('{"a":' * 1500) + "1" + ("}" * 1500)
+    with pytest.raises(ProtocolError, match="nesting depth"):
+        parse_strict_json_object(nested.encode("utf-8"))
+
+
+@pytest.mark.parametrize(
+    "sensitive_msg",
+    [
+        "Authorization failed: Bearer supersecrettoken12345",
+        "DB error at postgres://admin:secretpass@localhost:5432/hub",
+        "Hash mismatch: $argon2id$v=19$m=65536,t=3,p=4$abcdef",
+    ],
+)
+def test_error_message_redacts_full_sensitive_value_patterns(sensitive_msg: str) -> None:
+    payload = AgentErrorPayload(code=AgentErrorCode.INTERNAL_ERROR, message=sensitive_msg)
+    assert payload.message == "Operation failed; sensitive detail redacted."
+    assert sensitive_msg not in payload.message

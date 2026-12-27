@@ -129,15 +129,10 @@ _SENSITIVE_VALUE_PATTERNS = (
     re.compile(r"(?:^|[\s'\"=])/(?:home|Users|root|etc|var|tmp|opt|usr|mnt|proc|sys)/[^\s'\"]*"),
 )
 
-_SENSITIVE_MESSAGE_PATTERNS = (
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
-    re.compile(r"AGE-SECRET-KEY-1[0-9A-Za-z]+"),
-    re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{10,}"),
-    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"https?://[^/\s:@]+:[^/\s@]+@", re.IGNORECASE),
-    re.compile(r"Traceback \(most recent call last\):"),
-    re.compile(r"(?:^|[\s'\"=])/(?:home|Users|root|etc)/[^\s'\"]*"),
-)
+
+def is_valid_request_id(value: object) -> bool:
+    """Return True if ``value`` is a safe, NUL-free request ID matching the protocol pattern."""
+    return isinstance(value, str) and "\x00" not in value and bool(_REQUEST_ID_RE.match(value))
 
 
 def _normalize_key(key: str) -> str:
@@ -297,12 +292,17 @@ def parse_strict_json_object(raw_bytes: bytes) -> dict[str, Any]:
         )
     except ProtocolError:
         raise
+    except RecursionError as exc:
+        raise ProtocolError("JSON payload nesting depth exceeded.") from exc
     except (TypeError, ValueError) as exc:
         raise ProtocolError("Payload is not valid JSON.") from exc
 
     if not isinstance(parsed, dict):
         raise ProtocolError("Top-level JSON payload must be an object.")
-    _assert_no_nul_bytes(parsed)
+    try:
+        _assert_no_nul_bytes(parsed)
+    except RecursionError as exc:
+        raise ProtocolError("JSON payload nesting depth exceeded.") from exc
     return parsed
 
 
@@ -374,7 +374,7 @@ def _sanitize_error_message(message: str) -> str:
     cleaned = message.replace("\x00", "").strip()
     if not cleaned:
         return "Execution agent error."
-    for pattern in _SENSITIVE_MESSAGE_PATTERNS:
+    for pattern in _SENSITIVE_VALUE_PATTERNS:
         if pattern.search(cleaned):
             return "Operation failed; sensitive detail redacted."
     return cleaned[:1024]
@@ -468,7 +468,7 @@ class AgentRequest(BaseModel):
     @field_validator("request_id")
     @classmethod
     def _validate_request_id(cls, value: str) -> str:
-        if not isinstance(value, str) or "\x00" in value or not _REQUEST_ID_RE.match(value):
+        if not is_valid_request_id(value):
             raise ValueError("request_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.")
         return value
 
@@ -538,7 +538,7 @@ class AgentResponse(BaseModel):
     @field_validator("request_id")
     @classmethod
     def _validate_request_id(cls, value: str) -> str:
-        if not isinstance(value, str) or "\x00" in value or not _REQUEST_ID_RE.match(value):
+        if not is_valid_request_id(value):
             raise ValueError("request_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.")
         return value
 

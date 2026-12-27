@@ -31,6 +31,17 @@ class _NotFound(_FakeDockerException):
     __module__ = "docker.errors"
 
 
+_NotFound.__name__ = "NotFound"
+
+
+class _ImageNotFound(_FakeDockerException):
+    __module__ = "docker.errors"
+    __qualname__ = "ImageNotFound"
+
+
+_ImageNotFound.__name__ = "ImageNotFound"
+
+
 def _make_container(
     *,
     cid: str = "abcdef1234567890",
@@ -282,3 +293,57 @@ def test_inspect_stack_redacts_secrets_and_derives_all_states() -> None:
         DockerInspector(
             client_factory=lambda: _FakeDockerClient(list_exc=_FakeDockerException("boom"))
         ).inspect_stack(InspectStackParams(all_managed=True))
+
+
+def test_inspect_stack_image_errors_and_bool_int_guards() -> None:
+    # Missing image (NotFound / ImageNotFound) -> image_ref=None, image_digests=[] without failing.
+    for exc_cls in (_NotFound, _ImageNotFound):
+        c = _make_container()
+        type_with_raising_image = type(
+            "_RaisingImageContainer",
+            (),
+            {
+                "id": c.id,
+                "name": c.name,
+                "status": c.status,
+                "attrs": c.attrs,
+                "image": property(lambda _self, _e=exc_cls: (_ for _ in ()).throw(_e("missing image"))),
+            },
+        )()
+        res = DockerInspector(
+            client_factory=lambda cont=type_with_raising_image: _FakeDockerClient(containers=[cont])
+        ).inspect_stack(InspectStackParams(app_id="akira"))
+        proj = res["apps"][0]["containers"][0]
+        assert proj["image_ref"] is None
+        assert proj["image_digests"] == []
+
+    # Generic DockerException on .image -> DockerUnavailableError.
+    c2 = _make_container()
+    generic_err_container = type(
+        "_GenericErrContainer",
+        (),
+        {
+            "id": c2.id,
+            "name": c2.name,
+            "status": c2.status,
+            "attrs": c2.attrs,
+            "image": property(
+                lambda _self: (_ for _ in ()).throw(_FakeDockerException("daemon lost"))
+            ),
+        },
+    )()
+    with pytest.raises(DockerUnavailableError):
+        DockerInspector(
+            client_factory=lambda: _FakeDockerClient(containers=[generic_err_container])
+        ).inspect_stack(InspectStackParams(app_id="akira"))
+
+    # Boolean RestartCount / ExitCode are excluded (yield 0 / None).
+    c_bool = _make_container()
+    c_bool.attrs["RestartCount"] = True
+    c_bool.attrs["State"]["ExitCode"] = False
+    res_bool = DockerInspector(
+        client_factory=lambda: _FakeDockerClient(containers=[c_bool])
+    ).inspect_stack(InspectStackParams(app_id="akira"))
+    proj_bool = res_bool["apps"][0]["containers"][0]
+    assert proj_bool["restart_count"] == 0
+    assert proj_bool["exit_code"] is None

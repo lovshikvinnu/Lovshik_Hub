@@ -21,10 +21,15 @@ from hub.agent.client import (
 )
 from hub.agent.docker_inspect import DockerUnavailableError
 from hub.agent.protocol import (
+    MAX_REQUEST_BYTES,
+    MAX_RESPONSE_BYTES,
     AgentErrorCode,
     AgentOp,
     AgentRequest,
+    AgentResponse,
     InspectStackParams,
+    read_frame,
+    write_frame,
 )
 from hub.agent.server import (
     AgentAlreadyRunningError,
@@ -331,3 +336,40 @@ def test_plane_separation_import_rules() -> None:
         check=True,
     )
     assert proc_agent.returncode == 0
+
+
+def test_invalid_request_id_returns_structured_invalid_request_unknown(tmp_path: Path) -> None:
+    cfg = _make_dev_config(tmp_path)
+    server = AgentServer(cfg, inspector=_FakeInspector())
+    thread = _start_server_thread(server)
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(2.0)
+        try:
+            sock.connect(str(cfg.socket_path))
+            write_frame(
+                sock,
+                {"protocol_version": "1.0", "request_id": "bad id!", "op": "ping", "params": {}},
+                max_bytes=MAX_REQUEST_BYTES,
+            )
+            raw_resp = read_frame(sock, max_bytes=MAX_RESPONSE_BYTES)
+        finally:
+            sock.close()
+
+        resp = AgentResponse.model_validate(raw_resp)
+        assert resp.ok is False
+        assert resp.request_id == "unknown"
+        assert resp.error is not None
+        assert resp.error.code is AgentErrorCode.INVALID_REQUEST
+    finally:
+        server.request_stop()
+        thread.join(timeout=3.0)
+
+
+@pytest.mark.parametrize("bad_mode", [0o770, 0o777])
+def test_runtime_dir_unsafe_permissions_rejected(tmp_path: Path, bad_mode: int) -> None:
+    cfg = _make_dev_config(tmp_path)
+    os.chmod(cfg.runtime_dir, bad_mode)
+    server = AgentServer(cfg, inspector=_FakeInspector())
+    with pytest.raises(AgentSecurityError, match="runtime_dir has unsafe permissions"):
+        server.bind()

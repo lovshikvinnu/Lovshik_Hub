@@ -35,6 +35,7 @@ from hub.agent.protocol import (
     InspectStackParams,
     PingParams,
     ProtocolError,
+    is_valid_request_id,
     read_frame,
     write_frame,
 )
@@ -160,6 +161,11 @@ def _acquire_runtime_lock(runtime_dir: Path) -> int:
         if not stat.S_ISDIR(st.st_mode):
             raise AgentSecurityError(
                 f"Agent runtime_dir must be a real directory (not a symlink): {runtime_dir}"
+            )
+        mode = stat.S_IMODE(st.st_mode)
+        if (mode & 0o077) != 0:
+            raise AgentSecurityError(
+                f"Agent runtime_dir has unsafe permissions ({oct(mode)}): {runtime_dir}"
             )
 
     lock_path = runtime_dir / "agent.lock"
@@ -305,7 +311,15 @@ class AgentServer:
                     conn.close()
                     continue
 
-                self._executor.submit(self._handle_connection_guarded, conn)
+                try:
+                    self._executor.submit(self._handle_connection_guarded, conn)
+                except Exception:
+                    logger.exception("Failed to submit agent connection to executor.")
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    self._conn_semaphore.release()
         finally:
             self.close()
 
@@ -339,11 +353,7 @@ class AgentServer:
 
         started = time.monotonic()
         raw_req_id = raw_payload.get("request_id")
-        fallback_req_id = (
-            raw_req_id
-            if isinstance(raw_req_id, str) and 1 <= len(raw_req_id) <= 64
-            else "unknown"
-        )
+        fallback_req_id = raw_req_id if is_valid_request_id(raw_req_id) else "unknown"
 
         try:
             request = AgentRequest.model_validate(raw_payload)

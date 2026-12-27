@@ -54,6 +54,10 @@ def _is_docker_not_found(exc: BaseException) -> bool:
     return type(exc).__name__ == "NotFound" and _is_docker_sdk_error(exc)
 
 
+def _is_docker_image_not_found(exc: BaseException) -> bool:
+    return type(exc).__name__ in ("NotFound", "ImageNotFound") and _is_docker_sdk_error(exc)
+
+
 def _default_docker_client_factory() -> Any:
     try:
         import docker
@@ -165,39 +169,62 @@ def _project_container(container: Any) -> tuple[dict[str, str], dict[str, Any]]:
         health_status = "none"
 
     restart_count_raw = attrs.get("RestartCount", 0)
-    restart_count = int(restart_count_raw) if isinstance(restart_count_raw, int) else 0
+    restart_count = (
+        restart_count_raw
+        if isinstance(restart_count_raw, int) and not isinstance(restart_count_raw, bool)
+        else 0
+    )
 
     exit_code_raw = state_obj.get("ExitCode")
-    exit_code = int(exit_code_raw) if isinstance(exit_code_raw, int) else None
+    exit_code = (
+        exit_code_raw
+        if isinstance(exit_code_raw, int) and not isinstance(exit_code_raw, bool)
+        else None
+    )
 
     started_at_raw = state_obj.get("StartedAt")
     started_at = started_at_raw if isinstance(started_at_raw, str) and started_at_raw else None
 
-    image_obj = getattr(container, "image", None)
-    image_attrs = getattr(image_obj, "attrs", None) if image_obj is not None else None
-    if not isinstance(image_attrs, dict):
-        image_attrs = {}
-
-    repo_tags = getattr(image_obj, "tags", None)
-    if not isinstance(repo_tags, list):
-        repo_tags = image_attrs.get("RepoTags") if isinstance(image_attrs.get("RepoTags"), list) else []
-
     image_ref: str | None = None
-    for tag in repo_tags:
-        if isinstance(tag, str) and tag:
-            image_ref = tag
-            break
-    if image_ref is None:
-        raw_short_id = getattr(image_obj, "short_id", None) or getattr(image_obj, "id", None)
-        if isinstance(raw_short_id, str) and raw_short_id:
-            image_ref = raw_short_id.removeprefix("sha256:")[:12]
-
-    raw_digests = image_attrs.get("RepoDigests")
     image_digests: list[str] = []
-    if isinstance(raw_digests, list):
-        for digest in raw_digests[:_MAX_DIGESTS_PER_CONTAINER]:
-            if isinstance(digest, str) and digest:
-                image_digests.append(digest)
+    try:
+        image_obj = getattr(container, "image", None)
+        image_attrs = getattr(image_obj, "attrs", None) if image_obj is not None else None
+        if not isinstance(image_attrs, dict):
+            image_attrs = {}
+
+        repo_tags = getattr(image_obj, "tags", None)
+        if not isinstance(repo_tags, list):
+            repo_tags = (
+                image_attrs.get("RepoTags")
+                if isinstance(image_attrs.get("RepoTags"), list)
+                else []
+            )
+
+        for tag in repo_tags:
+            if isinstance(tag, str) and tag:
+                image_ref = tag
+                break
+        if image_ref is None:
+            raw_short_id = getattr(image_obj, "short_id", None) or getattr(image_obj, "id", None)
+            if isinstance(raw_short_id, str) and raw_short_id:
+                image_ref = raw_short_id.removeprefix("sha256:")[:12]
+
+        raw_digests = image_attrs.get("RepoDigests")
+        if isinstance(raw_digests, list):
+            for digest in raw_digests[:_MAX_DIGESTS_PER_CONTAINER]:
+                if isinstance(digest, str) and digest:
+                    image_digests.append(digest)
+    except Exception as exc:
+        if _is_docker_image_not_found(exc):
+            image_ref = None
+            image_digests = []
+        elif isinstance(exc, OSError) or _is_docker_sdk_error(exc):
+            raise DockerUnavailableError(
+                "Unable to query Docker daemon for container image metadata."
+            ) from exc
+        else:
+            raise
 
     network_settings = (
         attrs.get("NetworkSettings") if isinstance(attrs.get("NetworkSettings"), dict) else {}
@@ -351,12 +378,21 @@ class DockerInspector:
             label_filters.append(f"{LABEL_APP_ID}={params.app_id}")
 
         client: Any = None
+        grouped: dict[str, list[tuple[dict[str, str], dict[str, Any]]]] = defaultdict(list)
         try:
             client = self._client_factory()
             raw_containers = client.containers.list(
                 all=True,
                 filters={"label": label_filters},
             )
+            for container in raw_containers or []:
+                labels, projected = _project_container(container)
+                app_id = labels.get(LABEL_APP_ID)
+                if not app_id:
+                    continue
+                if params.app_row_id is not None and labels.get(LABEL_APP_ROW_ID) != params.app_row_id:
+                    continue
+                grouped[app_id].append((labels, projected))
         except DockerUnavailableError:
             raise
         except Exception as exc:
@@ -368,16 +404,6 @@ class DockerInspector:
         finally:
             if client is not None:
                 _safe_close(client)
-
-        grouped: dict[str, list[tuple[dict[str, str], dict[str, Any]]]] = defaultdict(list)
-        for container in raw_containers or []:
-            labels, projected = _project_container(container)
-            app_id = labels.get(LABEL_APP_ID)
-            if not app_id:
-                continue
-            if params.app_row_id is not None and labels.get(LABEL_APP_ROW_ID) != params.app_row_id:
-                continue
-            grouped[app_id].append((labels, projected))
 
         if not params.all_managed and params.app_id is not None and params.app_id not in grouped:
             return {
