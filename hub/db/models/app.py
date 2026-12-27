@@ -65,8 +65,8 @@ class App(Base):
             name="ck_apps_actual_state",
         ),
         CheckConstraint(
-            "routing_enabled = 0",
-            name="ck_apps_routing_disabled_m1",
+            "routing_enabled = 0 OR (subdomain IS NOT NULL AND unregistered_at IS NULL AND purged_at IS NULL)",
+            name="ck_apps_routing_requires_subdomain",
         ),
         Index(
             "uq_apps_active_app_id",
@@ -81,6 +81,7 @@ class App(Base):
             sqlite_where=text("unregistered_at IS NULL AND subdomain IS NOT NULL"),
         ),
         Index("ix_apps_created_id", "created_at", "id"),
+        Index("ix_apps_active_deployment_id", "active_deployment_id"),
     )
 
     id: Mapped[str] = mapped_column(
@@ -134,6 +135,18 @@ class App(Base):
         onupdate=_utcnow,
     )
     unregistered_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime,
+        nullable=True,
+    )
+    active_deployment_id: Mapped[str | None] = mapped_column(
+        String(36),
+        nullable=True,
+    )
+    last_inspected_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime,
+        nullable=True,
+    )
+    purged_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime,
         nullable=True,
     )

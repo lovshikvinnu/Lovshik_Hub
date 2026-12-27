@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
+from hub.agent.client import AgentClient
 from hub.api.dependencies import (
     AuthenticatedAdmin,
     get_app_settings,
@@ -119,8 +120,12 @@ def delete_app_registration(
     request: Request,
     auth: Annotated[AuthenticatedAdmin, Depends(require_authenticated_admin)],
     db: Annotated[OrmSession, Depends(get_request_db)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> Response:
     """Non-destructively unregister an application without purging data or volumes."""
+    agent_client = getattr(request.app.state, "agent_client", None) or AgentClient.from_settings(
+        settings
+    )
     unregister_app(
         db,
         app_id=app_id,
@@ -128,5 +133,6 @@ def delete_app_registration(
         request_id=get_request_id(request),
         source_ip=get_client_ip(request),
         audit_session_factory=resolve_session_factory(request),
+        agent_client=agent_client,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

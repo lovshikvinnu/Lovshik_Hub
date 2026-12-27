@@ -7,3 +7,7 @@ class DatabaseInitializationError(RuntimeError):
 
 class AuditImmutabilityError(RuntimeError):
     """Raised when an operation attempts to modify or delete an audit event."""
+
+
+class DeploymentImmutabilityError(RuntimeError):
+    """Raised when an operation violates deployment provenance immutability or transitions."""

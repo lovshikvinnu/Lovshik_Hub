@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -14,6 +16,10 @@ Environment = Literal["production", "development"]
 _DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 _TRUE_VALUES = frozenset({"1", "true", "yes"})
 _FALSE_VALUES = frozenset({"0", "false", "no"})
+_STRICT_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+_DOMAIN_SUFFIX_RE = re.compile(
+    r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
 
 
 def _parse_bool(raw: str, var_name: str) -> bool:
@@ -40,6 +46,78 @@ def _canonicalize_projects_root(raw: str | Path) -> Path:
     return Path(os.path.realpath(expanded))
 
 
+def _normalize_path_abs(raw: str | Path, var_name: str) -> Path:
+    """Normalize a filesystem path with ``os.path.abspath`` without dereferencing symlinks."""
+    if not isinstance(raw, (str, Path)):
+        raise ValueError(f"{var_name} must be a filesystem path.")
+    text = str(raw).strip()
+    if not text or "\x00" in text:
+        raise ValueError(f"{var_name} must be a non-empty valid path.")
+    if "://" in text:
+        raise ValueError(f"{var_name} must be a filesystem path, not a URL.")
+    expanded = Path(text).expanduser()
+    if not expanded.is_absolute():
+        expanded = _DEFAULT_REPO_ROOT / expanded
+    return Path(os.path.abspath(str(expanded)))
+
+
+def _default_agent_socket_path(
+    env: str,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
+    if env == "development":
+        if environ is not None:
+            xdg_raw = environ.get("XDG_RUNTIME_DIR", "").strip()
+            if (
+                xdg_raw
+                and "\x00" not in xdg_raw
+                and "://" not in xdg_raw
+                and Path(xdg_raw).is_absolute()
+            ):
+                return Path(os.path.abspath(str(Path(xdg_raw) / "lovshik-hub" / "agent.sock")))
+        return Path(os.path.abspath(str(_DEFAULT_REPO_ROOT / "data" / "run" / "agent.sock")))
+    return Path("/run/lovshik-hub/agent.sock")
+
+
+def _default_git_keys_dir(env: str) -> Path:
+    if env == "development":
+        return Path(os.path.abspath(str(Path("~/.lovshik-hub/git-keys").expanduser())))
+    return Path("/etc/lovshik-hub/git-keys")
+
+
+def _validate_strict_float(value: Any, var_name: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{var_name} must be a finite number, not a boolean.")
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError(f"{var_name} must be a finite number.")
+        try:
+            parsed = float(stripped)
+        except ValueError as exc:
+            raise ValueError(f"{var_name} must be a finite number, got {value!r}.") from exc
+    elif isinstance(value, (int, float)):
+        parsed = float(value)
+    else:
+        raise ValueError(f"{var_name} must be a finite number.")
+    if not math.isfinite(parsed):
+        raise ValueError(f"{var_name} must be finite (NaN and infinity are forbidden).")
+    return parsed
+
+
+def _validate_strict_int(value: Any, var_name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{var_name} must be an integer, not a boolean.")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not _STRICT_INT_RE.match(stripped):
+            raise ValueError(f"{var_name} must be an integer, got {value!r}.")
+        return int(stripped)
+    raise ValueError(f"{var_name} must be an integer.")
+
+
 class Settings(BaseModel):
     """Immutable, validated control-plane configuration."""
 
@@ -54,6 +132,49 @@ class Settings(BaseModel):
     cookie_secure: bool = True
     session_absolute_hours: int = 12
     session_idle_minutes: int = Field(default=30, ge=1, le=720)
+
+    # M2 execution agent & ingress settings (paths need not exist on disk at boot).
+    agent_socket_path: Path = Field(default=Path("/run/lovshik-hub/agent.sock"))
+    agent_connect_timeout_s: float = Field(default=2.0, gt=0.0, le=30.0)
+    agent_allowed_peer_uid: int | None = Field(default=None, ge=0)
+    agent_runtime_dir: Path = Field(
+        default_factory=lambda: _normalize_path_abs(_DEFAULT_REPO_ROOT / "data" / "agent", "HUB_AGENT_RUNTIME_DIR")
+    )
+    git_keys_dir: Path = Field(default=Path("/etc/lovshik-hub/git-keys"))
+    caddy_base_config_path: Path = Field(
+        default_factory=lambda: _normalize_path_abs(
+            _DEFAULT_REPO_ROOT / "config" / "caddy" / "Caddyfile",
+            "HUB_CADDY_BASE_CONFIG_PATH",
+        )
+    )
+    caddy_snippets_dir: Path = Field(
+        default_factory=lambda: _normalize_path_abs(
+            _DEFAULT_REPO_ROOT / "config" / "caddy",
+            "HUB_CADDY_SNIPPETS_DIR",
+        )
+    )
+    caddy_http_port: int = Field(default=80, ge=1, le=65535)
+    caddy_https_port: int = Field(default=443, ge=1, le=65535)
+    ingress_domain_suffix: str = "localhost"
+    retained_image_tags: int = Field(default=3, ge=1, le=10)
+    deploy_health_timeout_max_s: int = Field(default=300, ge=10, le=1800)
+    lifecycle_max_workers: int = Field(default=4, ge=1, le=16)
+    allow_wildcard_port_bind: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _apply_env_dependent_defaults(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        updated = dict(data)
+        raw_env = updated.get("env", "production")
+        resolved_env = raw_env.strip().lower() if isinstance(raw_env, str) else raw_env
+        if resolved_env in ("production", "development"):
+            if "agent_socket_path" not in updated:
+                updated["agent_socket_path"] = _default_agent_socket_path(resolved_env)
+            if "git_keys_dir" not in updated:
+                updated["git_keys_dir"] = _default_git_keys_dir(resolved_env)
+        return updated
 
     @field_validator("database_url")
     @classmethod
@@ -70,11 +191,93 @@ class Settings(BaseModel):
     def _validate_projects_root(cls, value: str | Path) -> Path:
         return _canonicalize_projects_root(value)
 
+    @field_validator("agent_socket_path", mode="before")
+    @classmethod
+    def _validate_agent_socket_path(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_AGENT_SOCKET_PATH")
+
+    @field_validator("agent_runtime_dir", mode="before")
+    @classmethod
+    def _validate_agent_runtime_dir(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_AGENT_RUNTIME_DIR")
+
+    @field_validator("git_keys_dir", mode="before")
+    @classmethod
+    def _validate_git_keys_dir(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_GIT_KEYS_DIR")
+
+    @field_validator("caddy_base_config_path", mode="before")
+    @classmethod
+    def _validate_caddy_base_config_path(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_CADDY_BASE_CONFIG_PATH")
+
+    @field_validator("caddy_snippets_dir", mode="before")
+    @classmethod
+    def _validate_caddy_snippets_dir(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_CADDY_SNIPPETS_DIR")
+
+    @field_validator("agent_connect_timeout_s", mode="before")
+    @classmethod
+    def _validate_agent_connect_timeout(cls, value: Any) -> float:
+        return _validate_strict_float(value, "HUB_AGENT_CONNECT_TIMEOUT_S")
+
+    @field_validator("agent_allowed_peer_uid", mode="before")
+    @classmethod
+    def _validate_agent_allowed_peer_uid(cls, value: Any) -> int | None:
+        if value is None:
+            return None
+        return _validate_strict_int(value, "HUB_AGENT_ALLOWED_PEER_UID")
+
+    @field_validator("caddy_http_port", mode="before")
+    @classmethod
+    def _validate_caddy_http_port(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_CADDY_HTTP_PORT")
+
+    @field_validator("caddy_https_port", mode="before")
+    @classmethod
+    def _validate_caddy_https_port(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_CADDY_HTTPS_PORT")
+
+    @field_validator("retained_image_tags", mode="before")
+    @classmethod
+    def _validate_retained_image_tags(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_RETAINED_IMAGE_TAGS")
+
+    @field_validator("deploy_health_timeout_max_s", mode="before")
+    @classmethod
+    def _validate_deploy_health_timeout_max_s(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_DEPLOY_HEALTH_TIMEOUT_MAX_S")
+
+    @field_validator("lifecycle_max_workers", mode="before")
+    @classmethod
+    def _validate_lifecycle_max_workers(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_LIFECYCLE_MAX_WORKERS")
+
+    @field_validator("ingress_domain_suffix", mode="before")
+    @classmethod
+    def _validate_ingress_domain_suffix(cls, value: Any) -> str:
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("HUB_INGRESS_DOMAIN_SUFFIX must be a valid DNS suffix string.")
+        cleaned = value.strip().lower()
+        if not cleaned or len(cleaned) > 253 or not _DOMAIN_SUFFIX_RE.match(cleaned):
+            raise ValueError(
+                f"HUB_INGRESS_DOMAIN_SUFFIX must be a valid DNS suffix, got {value!r}."
+            )
+        return cleaned
+
     @model_validator(mode="after")
-    def _validate_cookie_security_policy(self) -> Settings:
+    def _validate_security_policies(self) -> Settings:
         if self.env == "production" and not self.cookie_secure:
             raise ValueError(
                 "Insecure session cookies (HUB_COOKIE_SECURE=false) are forbidden when HUB_ENV=production."
+            )
+        if self.caddy_http_port == self.caddy_https_port:
+            raise ValueError(
+                "HUB_CADDY_HTTP_PORT and HUB_CADDY_HTTPS_PORT must be different ports."
+            )
+        if self.env == "development" and self.allow_wildcard_port_bind:
+            raise ValueError(
+                "Wildcard port binding (HUB_ALLOW_WILDCARD_PORT_BIND=true) is forbidden when HUB_ENV=development."
             )
         return self
 
@@ -99,6 +302,43 @@ class Settings(BaseModel):
                 kwargs["session_idle_minutes"] = int(raw_idle)
             except ValueError as exc:
                 raise ValueError(f"HUB_SESSION_IDLE_MINUTES must be an integer, got {raw_idle!r}.") from exc
+
+        if "HUB_AGENT_SOCKET_PATH" in source:
+            kwargs["agent_socket_path"] = source["HUB_AGENT_SOCKET_PATH"]
+        else:
+            resolved_env = str(kwargs.get("env", "production"))
+            if resolved_env in ("production", "development"):
+                kwargs["agent_socket_path"] = _default_agent_socket_path(resolved_env, source)
+
+        if "HUB_AGENT_CONNECT_TIMEOUT_S" in source:
+            kwargs["agent_connect_timeout_s"] = source["HUB_AGENT_CONNECT_TIMEOUT_S"]
+        if "HUB_AGENT_ALLOWED_PEER_UID" in source:
+            kwargs["agent_allowed_peer_uid"] = source["HUB_AGENT_ALLOWED_PEER_UID"]
+        if "HUB_AGENT_RUNTIME_DIR" in source:
+            kwargs["agent_runtime_dir"] = source["HUB_AGENT_RUNTIME_DIR"]
+        if "HUB_GIT_KEYS_DIR" in source:
+            kwargs["git_keys_dir"] = source["HUB_GIT_KEYS_DIR"]
+        if "HUB_CADDY_BASE_CONFIG_PATH" in source:
+            kwargs["caddy_base_config_path"] = source["HUB_CADDY_BASE_CONFIG_PATH"]
+        if "HUB_CADDY_SNIPPETS_DIR" in source:
+            kwargs["caddy_snippets_dir"] = source["HUB_CADDY_SNIPPETS_DIR"]
+        if "HUB_CADDY_HTTP_PORT" in source:
+            kwargs["caddy_http_port"] = source["HUB_CADDY_HTTP_PORT"]
+        if "HUB_CADDY_HTTPS_PORT" in source:
+            kwargs["caddy_https_port"] = source["HUB_CADDY_HTTPS_PORT"]
+        if "HUB_INGRESS_DOMAIN_SUFFIX" in source:
+            kwargs["ingress_domain_suffix"] = source["HUB_INGRESS_DOMAIN_SUFFIX"]
+        if "HUB_RETAINED_IMAGE_TAGS" in source:
+            kwargs["retained_image_tags"] = source["HUB_RETAINED_IMAGE_TAGS"]
+        if "HUB_DEPLOY_HEALTH_TIMEOUT_MAX_S" in source:
+            kwargs["deploy_health_timeout_max_s"] = source["HUB_DEPLOY_HEALTH_TIMEOUT_MAX_S"]
+        if "HUB_LIFECYCLE_MAX_WORKERS" in source:
+            kwargs["lifecycle_max_workers"] = source["HUB_LIFECYCLE_MAX_WORKERS"]
+        if "HUB_ALLOW_WILDCARD_PORT_BIND" in source:
+            kwargs["allow_wildcard_port_bind"] = _parse_bool(
+                source["HUB_ALLOW_WILDCARD_PORT_BIND"],
+                "HUB_ALLOW_WILDCARD_PORT_BIND",
+            )
 
         return cls(**kwargs)
 

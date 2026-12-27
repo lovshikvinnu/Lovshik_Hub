@@ -53,15 +53,35 @@ def test_fresh_upgrade_schema_triggers_no_wal_and_alembic_check(tmp_path: Path) 
             "trg_audit_events_prevent_update",
             "trg_audit_events_prevent_delete",
         }
+        deployment_triggers = {
+            row[0]
+            for row in raw.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='deployments'"
+            ).fetchall()
+        }
+        assert deployment_triggers == {
+            "trg_deployments_prevent_update_terminal",
+            "trg_deployments_prevent_origin_mutation",
+            "trg_deployments_prevent_status_regression",
+            "trg_deployments_prevent_delete",
+        }
     finally:
         raw.close()
 
     engine = create_db_engine(f"sqlite:///{db_file}")
     try:
         insp = inspect(engine)
-        assert {"users", "sessions", "apps", "audit_events", "alembic_version"} <= set(
-            insp.get_table_names()
-        )
+        assert {
+            "users",
+            "sessions",
+            "apps",
+            "audit_events",
+            "deployments",
+            "routes",
+            "app_port_approvals",
+            "app_operation_locks",
+            "alembic_version",
+        } <= set(insp.get_table_names())
         assert ensure_wal_mode(engine) == "wal"
     finally:
         engine.dispose()
@@ -104,6 +124,14 @@ def test_offline_sql_generation_emits_schema_and_triggers(
     assert "CREATE TABLE audit_events" in sql_text
     assert "CREATE TRIGGER trg_audit_events_prevent_update" in sql_text
     assert "CREATE TRIGGER trg_audit_events_prevent_delete" in sql_text
+    assert "CREATE TABLE deployments" in sql_text
+    assert "CREATE TABLE routes" in sql_text
+    assert "CREATE TABLE app_port_approvals" in sql_text
+    assert "CREATE TABLE app_operation_locks" in sql_text
+    assert "CREATE TRIGGER trg_deployments_prevent_update_terminal" in sql_text
+    assert "CREATE TRIGGER trg_deployments_prevent_origin_mutation" in sql_text
+    assert "CREATE TRIGGER trg_deployments_prevent_status_regression" in sql_text
+    assert "CREATE TRIGGER trg_deployments_prevent_delete" in sql_text
     assert not db_file.exists()
 
 
