@@ -209,3 +209,58 @@ def test_caddy_manager_rejects_symlink_dirs_and_preserves_plane_separation(tmp_p
         cwd=str(REPO_ROOT),
         check=True,
     )
+
+
+def test_caddy_manager_sync_route_reload_unreachable_rollback_and_symlink_snippet(tmp_path: Path) -> None:
+    snippets_dir = tmp_path / "caddy"
+    sites_dir = snippets_dir / "sites-enabled"
+    staging_dir = snippets_dir / "staging"
+    sites_dir.mkdir(parents=True)
+    staging_dir.mkdir(parents=True)
+
+    target_snippet = sites_dir / "akira.caddy"
+
+    class _ValidateOkReloadUnreachable:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.status = "running"
+
+        def exec_run(self, *, cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+            self.calls += 1
+            if cmd[1] == "validate":
+                return SimpleNamespace(exit_code=0, output=b"valid")
+            raise OSError("container disappeared during reload")
+
+    # 1. Existing snippet preserved when reload raises CaddyUnreachableError
+    old_content = "# EXISTING\nakira.localhost {}\n"
+    target_snippet.write_text(old_content)
+    mgr_existing = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        docker_client_factory=lambda: _FakeDockerClient(_ValidateOkReloadUnreachable()),  # type: ignore[arg-type]
+    )
+    with pytest.raises(CaddyUnreachableError):
+        mgr_existing.sync_route(_make_upsert())
+    assert target_snippet.read_text() == old_content
+
+    # 2. Brand-new snippet unlinked when reload raises CaddyUnreachableError
+    target_snippet.unlink()
+    mgr_new = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        docker_client_factory=lambda: _FakeDockerClient(_ValidateOkReloadUnreachable()),  # type: ignore[arg-type]
+    )
+    with pytest.raises(CaddyUnreachableError):
+        mgr_new.sync_route(_make_upsert())
+    assert not target_snippet.exists()
+
+    # 3. Symlinked target snippet rejected with CaddyValidateError
+    outside = tmp_path / "outside.caddy"
+    outside.write_text("evil {}\n")
+    target_snippet.symlink_to(outside)
+    mgr_sym = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        docker_client_factory=lambda: _FakeDockerClient(_FakeCaddyContainer(results=[(0, b"valid")])),
+    )
+    with pytest.raises(CaddyValidateError, match="symlink"):
+        mgr_sym.sync_route(_make_upsert())
+    with pytest.raises(CaddyValidateError, match="symlink"):
+        mgr_sym.remove_route("akira")

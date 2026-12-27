@@ -19,8 +19,12 @@ from hub.agent.protocol import (
     AgentOp,
     AgentRequest,
     AgentResponse,
+    DeployStackParams,
+    EffectiveConfig,
     InspectStackParams,
     ProtocolError,
+    RollbackTarget,
+    SourceSpec,
     encode_frame,
     parse_strict_json_object,
     read_frame,
@@ -206,3 +210,61 @@ def test_error_message_redacts_full_sensitive_value_patterns(sensitive_msg: str)
     payload = AgentErrorPayload(code=AgentErrorCode.INTERNAL_ERROR, message=sensitive_msg)
     assert payload.message == "Operation failed; sensitive detail redacted."
     assert sensitive_msg not in payload.message
+
+
+def test_deploy_stack_params_validators_intact() -> None:
+    base_kwargs: dict[str, object] = {
+        "action": "deploy",
+        "app_row_id": "row-1",
+        "app_id": "akira",
+        "deployment_id": "dep-1",
+        "source": SourceSpec(
+            type="git",
+            source_url="https://github.com/example/akira.git",
+            source_ref="main",
+        ),
+        "manifest_yaml": 'schema_version: "1.0"\n',
+        "compose_yaml": "services: {}\n",
+        "effective_config": EffectiveConfig(
+            memory_mb=512.0,
+            cpus=1.0,
+            internal_port=8000,
+            entrypoint_service="web",
+        ),
+    }
+    rb_target = RollbackTarget(source_revision="a" * 40, image_tags={"web": "lovshik-hub/akira/web:111111111111"})
+
+    # Valid baseline deploy
+    assert DeployStackParams(**base_kwargs).action == "deploy"  # type: ignore[arg-type]
+
+    # rollback_target pairing
+    with pytest.raises(ValidationError):
+        DeployStackParams(**{**base_kwargs, "action": "rollback", "rollback_target": None})  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        DeployStackParams(**{**base_kwargs, "action": "deploy", "rollback_target": rb_target})  # type: ignore[arg-type]
+    assert DeployStackParams(**{**base_kwargs, "action": "rollback", "rollback_target": rb_target}).action == "rollback"  # type: ignore[arg-type]
+
+    # pinned_image_tags allowed ONLY on start/restart
+    tags = {"web": "lovshik-hub/akira/web:111111111111"}
+    with pytest.raises(ValidationError):
+        DeployStackParams(**{**base_kwargs, "action": "deploy", "pinned_image_tags": tags})  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        DeployStackParams(**{**base_kwargs, "action": "rollback", "rollback_target": rb_target, "pinned_image_tags": tags})  # type: ignore[arg-type]
+    assert DeployStackParams(**{**base_kwargs, "action": "start", "pinned_image_tags": tags}).pinned_image_tags == tags  # type: ignore[arg-type]
+    assert DeployStackParams(**{**base_kwargs, "action": "restart", "pinned_image_tags": tags}).pinned_image_tags == tags  # type: ignore[arg-type]
+
+    # manifest_yaml / compose_yaml empty, NUL, oversized rejected
+    for field in ("manifest_yaml", "compose_yaml"):
+        for bad_yaml in ("", "   ", "a\x00b", "x" * (MAX_REQUEST_BYTES // 2 + 1)):
+            with pytest.raises(ValidationError):
+                DeployStackParams(**{**base_kwargs, field: bad_yaml})  # type: ignore[arg-type]
+
+    # bool and out-of-range numeric bounds rejected
+    for field, bad_vals in (
+        ("health_wait_timeout_s", (True, False, 9, 1801)),
+        ("health_poll_interval_s", (True, False, 1, 31)),
+        ("retain_image_tags", (True, False, 0, 11)),
+    ):
+        for bad in bad_vals:
+            with pytest.raises(ValidationError):
+                DeployStackParams(**{**base_kwargs, field: bad})  # type: ignore[arg-type]

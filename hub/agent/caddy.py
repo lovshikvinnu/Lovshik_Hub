@@ -111,12 +111,22 @@ def _write_snippet_file(path: Path, content: bytes, *, mode: int = 0o644) -> Non
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(tmp_path, flags, mode)
-    try:
-        os.write(fd, content)
-    finally:
-        os.close(fd)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(content)
     os.chmod(tmp_path, mode)
     os.replace(tmp_path, path)
+
+
+def _assert_regular_or_absent(path: Path) -> bool:
+    """Return True if ``path`` exists as a regular file, False if absent; reject symlinks/others."""
+    if not os.path.lexists(path):
+        return False
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise CaddyValidateError(
+            f"Caddy snippet path must be a regular file (not a symlink): {path}"
+        )
+    return True
 
 
 def _safe_unlink(path: Path) -> None:
@@ -255,14 +265,21 @@ class CaddyManager:
                 # Validate BEFORE touching sites-enabled/.
                 self._validate_staged(params.app_id)
 
-                # Snapshot previous snippet for rollback if reload fails.
+                # Verify target snippet is a regular file (not a symlink) before snapshotting.
                 previous_bytes: bytes | None = None
-                if os.path.lexists(target_snippet):
+                if _assert_regular_or_absent(target_snippet):
                     previous_bytes = target_snippet.read_bytes()
 
                 os.replace(staged_snippet, target_snippet)
 
-                exit_code, output = self._reload_caddy()
+                try:
+                    exit_code, output = self._reload_caddy()
+                except CaddyUnreachableError:
+                    if previous_bytes is None:
+                        _safe_unlink(target_snippet)
+                    else:
+                        _write_snippet_file(target_snippet, previous_bytes, mode=0o644)
+                    raise
                 if exit_code != 0:
                     # Rollback snapshot and attempt best-effort reload.
                     if previous_bytes is None:
@@ -294,7 +311,7 @@ class CaddyManager:
         with self._lock:
             _ensure_dir_no_symlink(self._sites_enabled_dir)
             target_snippet = self._sites_enabled_dir / f"{app_id}.caddy"
-            if not os.path.lexists(target_snippet):
+            if not _assert_regular_or_absent(target_snippet):
                 return {
                     "app_id": app_id,
                     "action": "remove",

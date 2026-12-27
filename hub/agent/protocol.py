@@ -793,6 +793,49 @@ class DeployStackParams(BaseModel):
             raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
         return value
 
+    @field_validator("manifest_yaml", "compose_yaml")
+    @classmethod
+    def _validate_yaml_payloads(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            raise ValueError("YAML payloads must be non-empty strings without NUL bytes.")
+        if len(value.encode("utf-8")) > MAX_REQUEST_BYTES // 2:
+            raise ValueError("YAML payload exceeds maximum allowed size.")
+        return value
+
+    @field_validator("health_wait_timeout_s", mode="before")
+    @classmethod
+    def _validate_health_timeout(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "health_wait_timeout_s", lo=10, hi=1800)
+
+    @field_validator("health_poll_interval_s", mode="before")
+    @classmethod
+    def _validate_health_poll(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "health_poll_interval_s", lo=2, hi=30)
+
+    @field_validator("retain_image_tags", mode="before")
+    @classmethod
+    def _validate_retain_tags(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "retain_image_tags", lo=1, hi=10)
+
+    @field_validator("pinned_image_tags")
+    @classmethod
+    def _validate_pinned_image_tags(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        return _validate_image_tags_map(value, require_nonempty=True)
+
+    @model_validator(mode="after")
+    def _validate_rollback_pairing(self) -> DeployStackParams:
+        if self.action == "rollback" and self.rollback_target is None:
+            raise ValueError("rollback_target is required when action is 'rollback'.")
+        if self.action != "rollback" and self.rollback_target is not None:
+            raise ValueError("rollback_target is only permitted when action is 'rollback'.")
+        if self.pinned_image_tags is not None and self.action not in ("start", "restart"):
+            raise ValueError(
+                "pinned_image_tags is only permitted when action is 'start' or 'restart'."
+            )
+        return self
+
 
 class StopStackParams(BaseModel):
     """Parameters for non-destructive ``stop_stack`` IPC operation."""

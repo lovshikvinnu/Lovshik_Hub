@@ -468,7 +468,14 @@ def update_app_route(
                         "snippet_sha256": snippet_sha,
                     },
                 )
-                ok_db.commit()
+                try:
+                    ok_db.commit()
+                except IntegrityError as exc:
+                    ok_db.rollback()
+                    raise HubAPIError(
+                        ErrorCode.DUPLICATE_APP_ID,
+                        "Another active application or route already reserves this subdomain/hostname.",
+                    ) from exc
                 ok_db.refresh(r_row)
                 return r_row
         finally:
