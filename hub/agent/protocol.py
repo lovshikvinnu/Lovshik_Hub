@@ -31,6 +31,12 @@ _OCI_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 _SERVICE_NAME_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 _LOG_SIZE_RE = re.compile(r"[1-9][0-9]*[kmgKMG]?")
 _LOG_FILE_RE = re.compile(r"[1-9][0-9]*")
+_DNS_LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+_DNS_SUFFIX_RE = re.compile(
+    r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
+)
+_HEALTH_PATH_RE = re.compile(r"/[A-Za-z0-9._/-]{0,127}")
+RESERVED_SUBDOMAINS = frozenset({"hub", "caddy", "agent", "system", "admin", "api"})
 
 REDACTED_VALUE = "[REDACTED]"
 UNSUPPORTED_VALUE = "[UNSUPPORTED]"
@@ -787,49 +793,6 @@ class DeployStackParams(BaseModel):
             raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
         return value
 
-    @field_validator("manifest_yaml", "compose_yaml")
-    @classmethod
-    def _validate_yaml_payloads(cls, value: str) -> str:
-        if not isinstance(value, str) or not value.strip() or "\x00" in value:
-            raise ValueError("YAML payloads must be non-empty strings without NUL bytes.")
-        if len(value.encode("utf-8")) > MAX_REQUEST_BYTES // 2:
-            raise ValueError("YAML payload exceeds maximum allowed size.")
-        return value
-
-    @field_validator("health_wait_timeout_s", mode="before")
-    @classmethod
-    def _validate_health_timeout(cls, value: Any) -> int:
-        return _validate_strict_int_range(value, "health_wait_timeout_s", lo=10, hi=1800)
-
-    @field_validator("health_poll_interval_s", mode="before")
-    @classmethod
-    def _validate_health_poll(cls, value: Any) -> int:
-        return _validate_strict_int_range(value, "health_poll_interval_s", lo=2, hi=30)
-
-    @field_validator("retain_image_tags", mode="before")
-    @classmethod
-    def _validate_retain_tags(cls, value: Any) -> int:
-        return _validate_strict_int_range(value, "retain_image_tags", lo=1, hi=10)
-
-    @field_validator("pinned_image_tags")
-    @classmethod
-    def _validate_pinned_image_tags(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        if value is None:
-            return None
-        return _validate_image_tags_map(value, require_nonempty=True)
-
-    @model_validator(mode="after")
-    def _validate_rollback_pairing(self) -> DeployStackParams:
-        if self.action == "rollback" and self.rollback_target is None:
-            raise ValueError("rollback_target is required when action is 'rollback'.")
-        if self.action != "rollback" and self.rollback_target is not None:
-            raise ValueError("rollback_target is only permitted when action is 'rollback'.")
-        if self.pinned_image_tags is not None and self.action not in ("start", "restart"):
-            raise ValueError(
-                "pinned_image_tags is only permitted when action is 'start' or 'restart'."
-            )
-        return self
-
 
 class StopStackParams(BaseModel):
     """Parameters for non-destructive ``stop_stack`` IPC operation."""
@@ -878,3 +841,94 @@ class PurgeStackParams(BaseModel):
         if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
             raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
         return value
+
+
+class SyncCaddyRouteParams(BaseModel):
+    """Parameters for ``sync_caddy_route`` IPC operation (strict template, zero raw directives)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_row_id: str
+    app_id: str
+    action: Literal["upsert", "remove"]
+    subdomain: str | None = None
+    domain_suffix: str = "localhost"
+    internal_port: int | None = None
+    tls_mode: Literal["internal", "acme", "http_only"] = "internal"
+    health_path: str = "/health"
+    deployment_id: str | None = None
+
+    @field_validator("app_row_id")
+    @classmethod
+    def _validate_app_row_id(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or "\x00" in value or len(value) > 36:
+            raise ValueError("app_row_id must be a non-empty bounded ID.")
+        return value.strip()
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+    @field_validator("subdomain")
+    @classmethod
+    def _validate_subdomain(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("subdomain must be a valid DNS label.")
+        cleaned = value.strip().lower()
+        if not cleaned or len(cleaned) > 63 or not _DNS_LABEL_RE.fullmatch(cleaned):
+            raise ValueError("subdomain must be a valid lowercase DNS label.")
+        if cleaned in RESERVED_SUBDOMAINS:
+            raise ValueError(f"subdomain '{cleaned}' is reserved.")
+        return cleaned
+
+    @field_validator("domain_suffix")
+    @classmethod
+    def _validate_domain_suffix(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("domain_suffix must be a valid DNS suffix.")
+        cleaned = value.strip().lower()
+        if not cleaned or len(cleaned) > 253 or not _DNS_SUFFIX_RE.fullmatch(cleaned):
+            raise ValueError("domain_suffix must be a valid lowercase DNS suffix.")
+        return cleaned
+
+    @field_validator("internal_port", mode="before")
+    @classmethod
+    def _validate_internal_port(cls, value: Any) -> int | None:
+        if value is None:
+            return None
+        return _validate_strict_int_range(value, "internal_port", lo=1, hi=65535)
+
+    @field_validator("health_path")
+    @classmethod
+    def _validate_health_path(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _HEALTH_PATH_RE.fullmatch(value):
+            raise ValueError("health_path contains invalid characters.")
+        if ".." in value.split("/"):
+            raise ValueError("health_path must not contain '..' traversal.")
+        return value
+
+    @field_validator("deployment_id")
+    @classmethod
+    def _validate_deployment_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not is_valid_request_id(value):
+            raise ValueError("deployment_id must be a safe bounded identifier.")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_upsert_fields(self) -> SyncCaddyRouteParams:
+        if self.action == "upsert":
+            if self.subdomain is None:
+                raise ValueError("subdomain is required when action is 'upsert'.")
+            if self.internal_port is None:
+                raise ValueError("internal_port is required when action is 'upsert'.")
+            hostname = f"{self.subdomain}.{self.domain_suffix}"
+            if len(hostname) > 253:
+                raise ValueError("Constructed hostname exceeds 253 characters.")
+        return self

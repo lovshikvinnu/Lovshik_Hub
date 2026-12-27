@@ -104,7 +104,7 @@ Lovshik Hub separates the **Control Plane** (Hub API + Metadata + UI) from the *
   - **Validated Caddyfile configuration snippets** written and reloaded via Caddy's local administrative mechanism (`SYS-03 — ACCEPTED`).
   - **Restic** local backup/restore and container-scoped `pre_backup_hook` execution (`BKP-01`, `BKP-02 — ACCEPTED`, `M5`).
 - **Container Runtime (`Native Docker Engine in WSL2`, `ADR-001 — ACCEPTED`):** Runs isolated per-application Compose stacks (`ADR-008 — ACCEPTED`).
-- **Reverse Proxy (`Caddy`, `ADR-005 — ACCEPTED`):** Serves `*.localhost` in local development (`SYS-04 — ACCEPTED`) and public ACME TLS domains in dedicated-server production.
+- **Reverse Proxy (`Caddy`, `ADR-005 — ACCEPTED`):** Runs as a Hub-managed container (`hub-caddy`, `config/caddy/compose.caddy.yaml`, `caddy:2-alpine`) on the `hub_ingress` network with `Caddyfile`, `snippets/`, `sites-enabled/`, and `staging/` mounted `:ro`, loopback-only dev ports (`127.0.0.1:80/443`), and a Unix socket admin endpoint (`admin unix//tmp/caddy-admin.sock`, no TCP `2019` exposed). Serves `*.localhost` in local development (`SYS-04 — ACCEPTED`) and public ACME TLS domains in dedicated-server production, while `hub-api` and `hub-agent` remain host-native / `systemd` per `SYS-01`.
 
 ---
 

@@ -1,0 +1,33 @@
+services:
+  hub-caddy:
+    image: caddy:2-alpine
+    container_name: hub-caddy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${HUB_CADDY_HTTP_PORT:-80}:80"
+      - "127.0.0.1:${HUB_CADDY_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./snippets:/etc/caddy/snippets:ro
+      - ./sites-enabled:/etc/caddy/sites-enabled:ro
+      - ./staging:/etc/caddy/staging:ro
+      - hub_caddy_data:/data
+      - hub_caddy_config:/config
+    networks:
+      - hub_ingress
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  hub_ingress:
+    name: hub_ingress
+    driver: bridge
+
+volumes:
+  hub_caddy_data: {}
+  hub_caddy_config: {}

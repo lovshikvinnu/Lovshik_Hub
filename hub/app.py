@@ -23,6 +23,7 @@ from hub.api.routes import (
     ports_router,
     protected_auth_router,
     public_auth_router,
+    routes_router,
 )
 from hub.config.settings import Settings, get_settings
 from hub.db.engine import create_db_engine, ensure_wal_mode
@@ -85,6 +86,7 @@ def create_app(
     api_v1_router.include_router(audit_router)
     api_v1_router.include_router(deployments_router)
     api_v1_router.include_router(ports_router)
+    api_v1_router.include_router(routes_router)
 
     app.include_router(health_router)
     app.include_router(public_auth_router)

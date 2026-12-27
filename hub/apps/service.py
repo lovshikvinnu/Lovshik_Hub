@@ -16,6 +16,7 @@ from hub.audit.service import record_event, record_failure_event
 from hub.config.settings import Settings
 from hub.db.models.app import App, AppActualState, AppDesiredState, AppSourceType
 from hub.db.models.audit_event import AuditActorType, AuditOutcome
+from hub.db.models.route import Route, RouteSyncStatus
 from hub.db.models.user import User
 from hub.db.session import OrmSession
 from hub.schemas.apps import AppUpdateRequest
@@ -442,6 +443,7 @@ def unregister_app(
     request_id: str | None,
     source_ip: str | None,
     audit_session_factory: sessionmaker[OrmSession] | None = None,
+    agent_client: object | None = None,
 ) -> None:
     """Non-destructively unregister an application and record an atomic audit event."""
     try:
@@ -490,6 +492,38 @@ def unregister_app(
         app_row.routing_enabled = False
         app_row.unregistered_at = now
         app_row.updated_at = now
+
+        route_row = db.scalars(select(Route).where(Route.app_row_id == app_row.id)).first()
+        if route_row is not None:
+            was_enabled = bool(route_row.enabled)
+            route_row.enabled = False
+            route_row.snippet_sha256 = None
+            route_row.sync_status = RouteSyncStatus.REMOVED.value
+            route_row.last_synced_at = now
+            route_row.last_error = None
+            route_row.updated_at = now
+
+            if was_enabled and agent_client is not None:
+                from hub.agent.protocol import SyncCaddyRouteParams
+
+                try:
+                    agent_client.sync_caddy_route(  # type: ignore[attr-defined]
+                        SyncCaddyRouteParams(
+                            app_row_id=app_row.id,
+                            app_id=app_row.app_id,
+                            action="remove",
+                        ),
+                        request_id=request_id or f"req-unreg-{app_row.id[:12]}",
+                        actor_id=actor_user.id,
+                    )
+                except Exception as caddy_exc:
+                    logger.warning(
+                        "Best-effort Caddy route removal failed during unregister (app=%s).",
+                        app_row.app_id,
+                    )
+                    route_row.sync_status = RouteSyncStatus.ERROR.value
+                    route_row.last_error = "Failed to remove Caddy route during unregister."
+                    del caddy_exc
 
         record_event(
             db,

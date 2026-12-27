@@ -1,0 +1,211 @@
+"""Unit tests for SyncCaddyRouteParams, render_caddy_snippet, and CaddyManager."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from hub.agent.caddy import (
+    CaddyManager,
+    CaddyReloadError,
+    CaddyUnreachableError,
+    CaddyValidateError,
+    render_caddy_snippet,
+)
+from hub.agent.protocol import SyncCaddyRouteParams
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _make_upsert(**overrides: object) -> SyncCaddyRouteParams:
+    base: dict[str, object] = {
+        "app_row_id": "row-1",
+        "app_id": "akira",
+        "action": "upsert",
+        "subdomain": "akira",
+        "domain_suffix": "localhost",
+        "internal_port": 8000,
+        "tls_mode": "internal",
+        "health_path": "/health",
+        "deployment_id": "dep-123",
+    }
+    base.update(overrides)
+    return SyncCaddyRouteParams(**base)  # type: ignore[arg-type]
+
+
+class _FakeCaddyContainer:
+    def __init__(self, *, status: str = "running", results: list[tuple[int, bytes]] | None = None) -> None:
+        self.status = status
+        self._results = list(results or [])
+        self.commands: list[list[str]] = []
+
+    def exec_run(self, *, cmd: list[str], stdout: bool = True, stderr: bool = True, demux: bool = False) -> SimpleNamespace:
+        del stdout, stderr, demux
+        self.commands.append(cmd)
+        exit_code, output = self._results.pop(0) if self._results else (0, b"ok")
+        return SimpleNamespace(exit_code=exit_code, output=output)
+
+
+class _FakeDockerClient:
+    def __init__(self, container: _FakeCaddyContainer) -> None:
+        self._container = container
+        self.containers = SimpleNamespace(get=lambda _name: self._container)
+
+    def close(self) -> None:
+        pass
+
+
+def test_sync_caddy_route_params_validation_and_injection_blocks() -> None:
+    p = _make_upsert()
+    assert p.subdomain == "akira"
+
+    # Missing subdomain or internal_port on upsert rejected
+    with pytest.raises(ValidationError):
+        _make_upsert(subdomain=None)
+    with pytest.raises(ValidationError):
+        _make_upsert(internal_port=None)
+
+    # Reserved subdomains rejected
+    for reserved in ("hub", "caddy", "agent", "system", "admin", "api"):
+        with pytest.raises(ValidationError):
+            _make_upsert(subdomain=reserved)
+
+    # Caddyfile injection attempts in health_path rejected
+    for bad_path in (
+        "/health\n}\nevil {",
+        "/health;rm",
+        "/../etc/passwd",
+        '/health "quoted"',
+        "/health {block}",
+        "relative/path",
+        "/health\x00bad",
+    ):
+        with pytest.raises(ValidationError):
+            _make_upsert(health_path=bad_path)
+
+    rendered = render_caddy_snippet(p)
+    assert "# Managed by Lovshik Hub (DO NOT EDIT)" in rendered
+    assert "akira.localhost {" in rendered
+    assert "\ttls internal" in rendered
+    assert "import /etc/caddy/snippets/_defaults.caddy" in rendered
+    assert "reverse_proxy hub-akira:8000 {" in rendered
+    assert "health_uri /health" in rendered
+
+    http_rendered = render_caddy_snippet(_make_upsert(tls_mode="http_only"))
+    assert "http://akira.localhost {" in http_rendered
+    assert "tls internal" not in http_rendered
+
+
+def test_caddy_manager_validate_fail_reload_rollback_success_and_remove(tmp_path: Path) -> None:
+    snippets_dir = tmp_path / "caddy"
+    snippets_dir.mkdir()
+    sites_dir = snippets_dir / "sites-enabled"
+    staging_dir = snippets_dir / "staging"
+    sites_dir.mkdir()
+    staging_dir.mkdir()
+
+    existing_snippet = sites_dir / "akira.caddy"
+    old_content = "# OLD ROUTE\nakira.localhost {}\n"
+    existing_snippet.write_text(old_content)
+
+    # 1. Validate fails -> sites-enabled untouched, staging cleaned up
+    c_val_fail = _FakeCaddyContainer(results=[(1, b"syntax error")])
+    mgr_val_fail = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        docker_client_factory=lambda: _FakeDockerClient(c_val_fail),
+    )
+    with pytest.raises(CaddyValidateError):
+        mgr_val_fail.sync_route(_make_upsert())
+    assert existing_snippet.read_text() == old_content
+    assert list(staging_dir.iterdir()) == []
+
+    # 2. Validate passes, reload fails -> snapshot restored + best-effort rollback reload
+    c_reload_fail = _FakeCaddyContainer(results=[(0, b"valid"), (1, b"reload boom"), (0, b"rollback ok")])
+    mgr_reload_fail = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        docker_client_factory=lambda: _FakeDockerClient(c_reload_fail),
+    )
+    with pytest.raises(CaddyReloadError):
+        mgr_reload_fail.sync_route(_make_upsert())
+    assert existing_snippet.read_text() == old_content
+    assert len(c_reload_fail.commands) == 3  # validate, reload (fail), rollback reload
+
+    # 3. Happy path upsert -> atomic swap, staging cleaned, sha256 returned
+    c_ok = _FakeCaddyContainer(results=[(0, b"valid"), (0, b"reloaded")])
+    mgr_ok = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        docker_client_factory=lambda: _FakeDockerClient(c_ok),
+    )
+    res = mgr_ok.sync_route(_make_upsert())
+    expected_text = render_caddy_snippet(_make_upsert())
+    assert res["synced"] is True
+    assert res["hostname"] == "akira.localhost"
+    assert res["snippet_sha256"] == hashlib.sha256(expected_text.encode("utf-8")).hexdigest()
+    assert existing_snippet.read_text() == expected_text
+    assert list(staging_dir.iterdir()) == []
+
+    # 4. remove_route when Caddy unreachable -> restores snippet and raises CaddyUnreachableError
+    c_down = _FakeCaddyContainer(status="exited")
+    mgr_down = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        docker_client_factory=lambda: _FakeDockerClient(c_down),
+    )
+    with pytest.raises(CaddyUnreachableError):
+        mgr_down.remove_route("akira")
+    assert existing_snippet.read_text() == expected_text
+
+    # 5. remove_route success & idempotent repeat
+    c_rm = _FakeCaddyContainer(results=[(0, b"reloaded")])
+    mgr_rm = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        docker_client_factory=lambda: _FakeDockerClient(c_rm),
+    )
+    rm1 = mgr_rm.remove_route("akira")
+    assert rm1["removed"] is True and not existing_snippet.exists()
+    rm2 = mgr_down.remove_route("akira")  # idempotent even when Caddy offline
+    assert rm2["removed"] is False and rm2["synced"] is True
+
+
+def test_caddy_manager_rejects_symlink_dirs_and_preserves_plane_separation(tmp_path: Path) -> None:
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    snippets_dir = tmp_path / "caddy"
+    snippets_dir.mkdir()
+    (snippets_dir / "sites-enabled").symlink_to(real_dir, target_is_directory=True)
+
+    mgr = CaddyManager(caddy_snippets_dir=snippets_dir)
+    with pytest.raises(CaddyValidateError, match="symlink"):
+        mgr.sync_route(_make_upsert())
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, hub.agent.caddy, hub.agent.server; "
+                "assert 'fastapi' not in sys.modules; "
+                "assert 'starlette' not in sys.modules; "
+                "assert 'hub.db.engine' not in sys.modules"
+            ),
+        ],
+        cwd=str(REPO_ROOT),
+        check=True,
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, hub.ingress.service, hub.app; "
+                "assert 'docker' not in sys.modules"
+            ),
+        ],
+        cwd=str(REPO_ROOT),
+        check=True,
+    )

@@ -1,0 +1,10 @@
+{
+	admin unix//tmp/caddy-admin.sock
+	local_certs
+	log {
+		output stdout
+		format json
+	}
+}
+
+import /etc/caddy/sites-enabled/*.caddy

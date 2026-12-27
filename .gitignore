@@ -50,3 +50,9 @@ desktop.ini
 
 # Knowledge graph / generated analysis artifacts
 graphify-out/
+
+# Runtime Caddy route snippets and staging files
+config/caddy/sites-enabled/*.caddy
+config/caddy/staging/*
+!config/caddy/staging/.gitkeep
+!config/caddy/sites-enabled/.gitkeep

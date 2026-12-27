@@ -6,6 +6,7 @@ from hub.api.routes.auth import protected_auth_router, public_auth_router
 from hub.api.routes.deployments import router as deployments_router
 from hub.api.routes.health import router as health_router
 from hub.api.routes.ports import router as ports_router
+from hub.api.routes.routes import router as routes_router
 
 __all__ = [
     "apps_router",
@@ -15,4 +16,5 @@ __all__ = [
     "ports_router",
     "protected_auth_router",
     "public_auth_router",
+    "routes_router",
 ]

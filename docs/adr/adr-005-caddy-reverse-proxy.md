@@ -29,3 +29,9 @@ Use **Caddy** as the initial reverse proxy and TLS termination layer for Lovshik
 ## Alternatives Considered
 - **Traefik:** Strong Docker-label integration, viable alternative if dynamic label routing is preferred later, but Caddy offers simpler configuration and cleaner static/API semantics initially.
 - **Nginx:** Mature, but requires external ACME tooling (Certbot) and manual reload choreography for dynamic routes.
+
+## M2 Implementation Clarification (2026-12-27)
+- `hub-caddy` runs as a **Hub-managed container** (`config/caddy/compose.caddy.yaml`, image `caddy:2-alpine`) attached to the shared `hub_ingress` bridge network, exposing loopback-only dev ports `127.0.0.1:${HUB_CADDY_HTTP_PORT:-80}:80` and `127.0.0.1:${HUB_CADDY_HTTPS_PORT:-443}:443`.
+- Configuration mounts (`Caddyfile`, `snippets/`, `sites-enabled/`, and `staging/`) are all mounted read-only (`:ro`) using directory mounts for `sites-enabled/` and `staging/` so atomic `os.replace()` inode swaps are immediately visible inside `hub-caddy` during `caddy validate` and `caddy reload`.
+- The Caddy Admin API uses a local Unix socket (`admin unix//tmp/caddy-admin.sock`) with no TCP port `2019` exposed.
+- Per `SYS-01`, `hub-api` and `hub-agent` remain **host-native / `systemd`-managed** processes (only `hub-caddy` is containerized).

@@ -23,6 +23,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from hub.agent.caddy import CaddyReloadError, CaddyUnreachableError, CaddyValidateError
 from hub.agent.compose import ComposeExecutionError, ComposePolicyError, StackLockError
 from hub.agent.docker_inspect import DockerInspector, DockerUnavailableError
 from hub.agent.git_source import GitSourceError
@@ -40,6 +41,7 @@ from hub.agent.protocol import (
     ProtocolError,
     PurgeStackParams,
     StopStackParams,
+    SyncCaddyRouteParams,
     is_valid_request_id,
     read_frame,
     write_frame,
@@ -197,10 +199,12 @@ class AgentServer:
         config: AgentServerConfig,
         inspector: DockerInspector | Any | None = None,
         stack_manager: Any | None = None,
+        caddy_manager: Any | None = None,
     ) -> None:
         self.config = config
         self._inspector = DockerInspector() if inspector is None else inspector
         self._stack_manager = stack_manager
+        self._caddy_manager = caddy_manager
         self._lock_fd: int | None = None
         self._listen_sock: socket.socket | None = None
         self._socket_identity: tuple[int, int] | None = None
@@ -512,6 +516,29 @@ class AgentServer:
                     result=result,
                 )
 
+            if request.op == AgentOp.SYNC_CADDY_ROUTE.value and self._caddy_manager is not None:
+                try:
+                    route_params = SyncCaddyRouteParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for sync_caddy_route.",
+                        ),
+                    )
+                result = self._caddy_manager.sync_route(route_params)
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
             return AgentResponse(
                 request_id=request.request_id,
                 ok=False,
@@ -521,6 +548,42 @@ class AgentServer:
                     phase="preflight",
                     retryable=False,
                     message=f"Operation is not supported: {request.op}",
+                ),
+            )
+        except CaddyUnreachableError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.CADDY_UNREACHABLE,
+                    phase="caddy",
+                    retryable=True,
+                    message=str(exc),
+                ),
+            )
+        except CaddyValidateError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.CADDY_VALIDATE_FAILED,
+                    phase="caddy",
+                    retryable=False,
+                    message=str(exc),
+                ),
+            )
+        except CaddyReloadError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.CADDY_RELOAD_FAILED,
+                    phase="caddy",
+                    retryable=True,
+                    message=str(exc),
                 ),
             )
         except MissingRequiredSecretsError as exc:

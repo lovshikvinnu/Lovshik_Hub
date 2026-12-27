@@ -24,6 +24,7 @@ from hub.agent.protocol import (
     ProtocolError,
     PurgeStackParams,
     StopStackParams,
+    SyncCaddyRouteParams,
     read_frame,
     write_frame,
 )
@@ -323,6 +324,28 @@ class AgentClient:
                 app_id=params.app_id,
             ),
             op=AgentOp.PURGE_STACK.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def sync_caddy_route(
+        self,
+        params: SyncCaddyRouteParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 15.0,
+    ) -> dict[str, Any]:
+        """Atomically stage, validate, swap, and reload a managed Caddy route snippet."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(
+                actor_id=actor_id,
+                app_id=params.app_id,
+                deployment_id=params.deployment_id,
+            ),
+            op=AgentOp.SYNC_CADDY_ROUTE.value,
             timeout_seconds=timeout_seconds,
             params=params.model_dump(mode="json", exclude_none=True),
         )
