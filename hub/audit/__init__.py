@@ -17,6 +17,7 @@ from hub.audit.sanitizer import (
 from hub.audit.service import (
     AuditWriter,
     build_audit_event,
+    list_audit_events,
     record_event,
     record_failure_event,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "UNSUPPORTED_VALUE",
     "build_audit_event",
     "is_sensitive_key",
+    "list_audit_events",
     "record_event",
     "record_failure_event",
     "sanitize_metadata",

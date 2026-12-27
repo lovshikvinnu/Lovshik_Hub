@@ -27,9 +27,17 @@ import logging
 from typing import Any
 import uuid
 
+from sqlalchemy import or_, select
 from sqlalchemy.orm import sessionmaker
 
+from hub.api.errors import ErrorCode, HubAPIError
 from hub.api.middleware import get_request_id
+from hub.api.pagination import (
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    decode_cursor,
+    encode_cursor,
+)
 from hub.audit.exceptions import (
     AuditCleanupError,
     AuditPersistenceError,
@@ -354,3 +362,74 @@ class AuditWriter:
             source_ip=source_ip,
             details=details,
         )
+
+
+_VALID_OUTCOME_VALUES = frozenset(member.value for member in AuditOutcome)
+
+
+def _validate_filter_str(value: str, field_name: str, *, max_length: int) -> str:
+    if not isinstance(value, str):
+        raise HubAPIError(ErrorCode.INVALID_REQUEST, f"Invalid {field_name} filter.")
+    if not value.strip() or "\x00" in value or len(value) > max_length:
+        raise HubAPIError(ErrorCode.INVALID_REQUEST, f"Invalid {field_name} filter.")
+    return value
+
+
+def list_audit_events(
+    db: OrmSession,
+    *,
+    limit: int = DEFAULT_PAGE_LIMIT,
+    cursor: str | None = None,
+    action: str | None = None,
+    target_type: str | None = None,
+    target_id: str | None = None,
+    outcome: str | None = None,
+) -> tuple[list[AuditEvent], str | None, bool]:
+    """List append-only audit events ordered by ``(created_at, id)`` ascending."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_PAGE_LIMIT:
+        raise HubAPIError(
+            ErrorCode.INVALID_REQUEST,
+            f"limit must be an integer between 1 and {MAX_PAGE_LIMIT}.",
+        )
+
+    stmt = select(AuditEvent)
+
+    if action is not None:
+        validated_action = _validate_filter_str(action, "action", max_length=64)
+        stmt = stmt.where(AuditEvent.action == validated_action)
+
+    if target_type is not None:
+        validated_target_type = _validate_filter_str(target_type, "target_type", max_length=32)
+        stmt = stmt.where(AuditEvent.target_type == validated_target_type)
+
+    if target_id is not None:
+        validated_target_id = _validate_filter_str(target_id, "target_id", max_length=64)
+        stmt = stmt.where(AuditEvent.target_id == validated_target_id)
+
+    if outcome is not None:
+        if not isinstance(outcome, str) or outcome not in _VALID_OUTCOME_VALUES:
+            raise HubAPIError(ErrorCode.INVALID_REQUEST, "Invalid outcome filter.")
+        stmt = stmt.where(AuditEvent.outcome == outcome)
+
+    if cursor is not None:
+        decoded = decode_cursor(cursor)
+        stmt = stmt.where(
+            or_(
+                AuditEvent.created_at > decoded.created_at,
+                (AuditEvent.created_at == decoded.created_at) & (AuditEvent.id > decoded.id),
+            )
+        )
+
+    rows = list(
+        db.scalars(
+            stmt.order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc()).limit(limit + 1)
+        ).all()
+    )
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_cursor = (
+        encode_cursor(items[-1].created_at, items[-1].id)
+        if has_more and items
+        else None
+    )
+    return items, next_cursor, has_more
