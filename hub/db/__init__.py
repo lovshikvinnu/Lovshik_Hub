@@ -2,8 +2,15 @@
 
 from hub.db.base import Base
 from hub.db.engine import create_db_engine, ensure_wal_mode, resolve_sqlite_db_path
-from hub.db.exceptions import AuditImmutabilityError, DatabaseInitializationError
-from hub.db.guards import register_audit_immutability_guards
+from hub.db.exceptions import (
+    AuditImmutabilityError,
+    DatabaseInitializationError,
+    DeploymentImmutabilityError,
+)
+from hub.db.guards import (
+    register_audit_immutability_guards,
+    register_deployment_immutability_guards,
+)
 from hub.db.session import (
     OrmSession,
     configure_session_factory,
@@ -19,6 +26,7 @@ __all__ = [
     "AuditImmutabilityError",
     "Base",
     "DatabaseInitializationError",
+    "DeploymentImmutabilityError",
     "OrmSession",
     "UTCDateTime",
     "configure_session_factory",
@@ -28,6 +36,7 @@ __all__ = [
     "get_db",
     "get_session_factory",
     "register_audit_immutability_guards",
+    "register_deployment_immutability_guards",
     "reset_session_factory",
     "resolve_sqlite_db_path",
     "yield_db_session",

@@ -13,7 +13,10 @@ from sqlalchemy.orm import sessionmaker
 
 from hub.config.settings import Settings, get_settings
 from hub.db.engine import create_db_engine
-from hub.db.guards import register_audit_immutability_guards
+from hub.db.guards import (
+    register_audit_immutability_guards,
+    register_deployment_immutability_guards,
+)
 
 _factory_lock = threading.Lock()
 _configured_engine: Engine | None = None
@@ -23,6 +26,7 @@ _configured_factory: sessionmaker[OrmSession] | None = None
 def create_session_factory(engine: Engine) -> sessionmaker[OrmSession]:
     """Build an explicit-commit ORM session factory bound to ``engine``."""
     register_audit_immutability_guards()
+    register_deployment_immutability_guards()
     return sessionmaker(
         bind=engine,
         class_=OrmSession,

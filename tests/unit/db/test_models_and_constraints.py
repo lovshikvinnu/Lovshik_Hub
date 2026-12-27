@@ -60,8 +60,12 @@ def _create_app_record(
 
 def test_metadata_tables_columns_and_indexes(migrated_engine: Engine) -> None:
     assert sorted(Base.metadata.tables.keys()) == [
+        "app_operation_locks",
+        "app_port_approvals",
         "apps",
         "audit_events",
+        "deployments",
+        "routes",
         "sessions",
         "users",
     ]
@@ -106,6 +110,9 @@ def test_metadata_tables_columns_and_indexes(migrated_engine: Engine) -> None:
         "created_at",
         "updated_at",
         "unregistered_at",
+        "active_deployment_id",
+        "last_inspected_at",
+        "purged_at",
     }
     assert {col["name"] for col in inspector.get_columns("audit_events")} == {
         "id",
@@ -126,6 +133,7 @@ def test_metadata_tables_columns_and_indexes(migrated_engine: Engine) -> None:
     }
     assert {idx["name"] for idx in inspector.get_indexes("apps")} == {
         "ix_apps_created_id",
+        "ix_apps_active_deployment_id",
         "uq_apps_active_app_id",
         "uq_apps_active_subdomain",
     }
@@ -358,17 +366,17 @@ def test_app_check_constraints_and_m1_routing_invariant_via_raw_sql(
                     },
                 )
 
-    # Raw SQL attempts to enable routing_enabled via INSERT or UPDATE must fail
+    # Raw SQL attempts to enable routing_enabled without a subdomain must fail ck_apps_routing_requires_subdomain
     with migrated_engine.raw_connection() as raw_conn:
         for literal in ("1", "TRUE"):
-            with pytest.raises(sqlite3.IntegrityError, match="ck_apps_routing_disabled_m1"):
+            with pytest.raises(sqlite3.IntegrityError, match="ck_apps_routing_requires_subdomain"):
                 raw_conn.execute(
                     f"INSERT INTO apps (id, app_id, name, source_type, source_url, source_ref, "
                     f"manifest_version, manifest_yaml, compose_yaml, routing_enabled, created_at, updated_at) "
                     f"VALUES ('bad-rt-{literal}', 'bad-rt-{literal}', 'Bad', 'git', 'https://example.com/b.git', 'main', "
                     f"'1.0', 'schema_version: \"1.0\"', 'services: {{}}', {literal}, '{_now_sql()}', '{_now_sql()}')"
                 )
-            with pytest.raises(sqlite3.IntegrityError, match="ck_apps_routing_disabled_m1"):
+            with pytest.raises(sqlite3.IntegrityError, match="ck_apps_routing_requires_subdomain"):
                 raw_conn.execute(f"UPDATE apps SET routing_enabled = {literal} WHERE id = 'src-0'")
 
 
