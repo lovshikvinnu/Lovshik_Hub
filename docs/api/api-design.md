@@ -38,10 +38,16 @@ All collections use plural lowercase nouns (`kebab-case` for multi-word paths):
 ### 3.1 Authentication & Access
 | Method | Path | Target Milestone | Min Role (M2+) | Purpose |
 | :--- | :--- | :---: | :---: | :--- |
-| `POST` | `/api/v1/auth/login` | M1 | Public | Authenticate with Argon2id-verified credentials; issue session cookie + CSRF token |
-| `POST` | `/api/v1/auth/logout` | M1 | Authenticated | Invalidate server-side session and clear cookie |
-| `GET` | `/api/v1/auth/me` | M1 | Authenticated | Return current authenticated identity and session metadata |
-| `GET` / `POST` / `DELETE` | `/api/v1/users`, `/api/v1/tokens` | M2 | `admin` | Multi-user RBAC and scoped CI token management |
+| `POST` | `/api/v1/auth/login` | M1 | Public | Authenticate with Argon2id-verified credentials; issue `HttpOnly`, `SameSite=Lax`, `Secure` (prod) session cookie + one-time `csrf_token` |
+| `POST` | `/api/v1/auth/logout` | M1 | Authenticated | Require valid session + `X-CSRF-Token`; revoke server-side session (`auth.logout`) and clear cookie |
+| `GET` | `/api/v1/auth/me` | M1 | Authenticated | Return authenticated user profile (`id`, `username`, `role`, `is_active`, timestamps) and safe session metadata (`id`, `created_at`, `last_seen_at`, `expires_at`) without hashes or tokens |
+| `GET` / `POST` / `DELETE` | `/api/v1/users`, `/api/v1/tokens` | M2 | `admin` | Multi-user RBAC and scoped CI token management *(deferred to M2)* |
+
+#### M1 Authentication Contract Details (Implemented in T4)
+- **Default-Deny Enforcement:** All HTTP endpoints (including unversioned paths, alternate HTTP methods, trailing-slash variants such as `POST /health` or `POST /api/v1/auth/login/`, and unknown routes) require an authenticated active admin session and return RFC 9457 `401 AUTH_REQUIRED` unless exact `POST /api/v1/auth/login` or exact `GET /health` (`{"status": "ok"}`).
+- **`POST /api/v1/auth/login`:** Accepts `{"username": "...", "password": "..."}` (`extra="forbid"`). Returns HTTP `200` with `{"user": {...}, "csrf_token": "...", "expires_at": "..."}` and sets the `Settings.cookie_name` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` in production, `path="/"`). Invalid usernames, wrong passwords, or inactive accounts all return generic RFC 9457 `401 AUTH_INVALID_CREDENTIALS` (`"Invalid username or password."`).
+- **`POST /api/v1/auth/logout`:** Requires valid session cookie + `X-CSRF-Token` header (`403 CSRF_VALIDATION_FAILED` when missing/invalid). Revokes the session (`revoked_at`), records `auth.logout` atomically, deletes the cookie with matching attributes, and returns HTTP `200` (`{"status": "logged_out"}`).
+- **`GET /api/v1/auth/me`:** Requires valid session cookie (no CSRF header on `GET`/`HEAD`), updates `last_seen_at` without extending `expires_at`, and returns `{"user": {...}, "session": {...}}`.
 
 ### 3.2 Application Registry & Overrides (`M1` Core + `M2` Overrides)
 | Method | Path | Target Milestone | Min Role (M2+) | Purpose |
@@ -50,7 +56,7 @@ All collections use plural lowercase nouns (`kebab-case` for multi-word paths):
 | `POST` | `/api/v1/apps` | M1 | `admin` | Statically validate `hub-app.yaml` + `compose.yaml` and register app (`REGISTERED`, not publicly exposed) |
 | `GET` | `/api/v1/apps/{app_id}` | M1 | `viewer` | Fetch registered app metadata, manifest version, and configuration state |
 | `PATCH` | `/api/v1/apps/{app_id}` | M1 / M2 | `admin` | Update registration metadata (M1) / validated operator overrides (M2, `ARC-03` precedence) |
-| `DELETE` | `/api/v1/apps/{app_id}` | M1 / M3 | `admin` | **Unregister** app (non-destructive; preserves persistent volumes per `LC-03`; never invokes purge) |
+| `DELETE` | `/api/v1/apps/{app_id}` | M1 / M3 | `admin` | **Unregister** app (`204 No Content`, non-destructive; preserves persistent volumes per `LC-03`; never invokes purge) |
 | `POST` | `/api/v1/apps/{app_id}/purge` | M3 | `admin` | **Purge** app containers/volumes after separate explicit confirmation (`LC-03`) |
 
 ### 3.3 Application Lifecycle & Deployments (`M3`)
@@ -94,27 +100,41 @@ All collection endpoints (`GET /api/v1/apps`, `GET /api/v1/audit-logs`, `GET /ap
   - **Maximum `limit`:** `200` (requests with `limit < 1` or `limit > 200` are rejected with HTTP `400 Bad Request`)
 - **Invalid Cursors:** Malformed, non-Base64URL, tampered, or undecodable `cursor` values are rejected with **HTTP `400 Bad Request`** (`code: "INVALID_CURSOR"`, `application/problem+json`).
 
-Example response (`limit=50`, Base64URL-encoded `{"created_at":"2026-12-19T13:30:00Z","id":"akira"}`):
+Example response (`limit=50`, Base64URL-encoded `{"created_at":"2026-12-19T13:30:00Z","id":"2f4c1c8e-9b2a-4c3f-a8c6-1234567890ab"}`):
 ```json
 {
   "items": [
     {
-      "id": "akira",
+      "app_id": "akira",
       "name": "Akira",
+      "description": null,
+      "source_type": "git",
+      "manifest_version": "1.0",
+      "subdomain": "akira",
+      "routing_enabled": false,
       "desired_state": "registered",
       "actual_state": "registered",
-      "manifest_version": "1.0",
       "created_at": "2026-12-19T13:30:00Z",
       "updated_at": "2026-12-19T13:30:00Z"
     }
   ],
   "pagination": {
     "limit": 50,
-    "next_cursor": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMi0xOVQxMzozMDowMFoiLCJpZCI6ImFraXJhIn0",
+    "next_cursor": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMi0xOVQxMzozMDowMFoiLCJpZCI6IjJmNGMxYzhlLTliMmEtNGMzZi1hOGM2LTEyMzQ1Njc4OTBhYiJ9",
     "has_more": true
   }
 }
 ```
+
+### 4.2.1 M1 Application Registry Contracts (`/api/v1/apps`)
+
+- **Request (`POST /api/v1/apps`):** Accepts strictly `{"manifest_yaml": "<raw>", "compose_yaml": "<raw>"}` (`extra="forbid"`). Client-supplied `project_dir` or `projects_root` values are never accepted.
+- **Filesystem Validation Boundary:** Hub resolves `candidate_dir = Path(settings.projects_root) / manifest.app.id` strictly on the server:
+  - If `candidate_dir` exists on disk, it is verified inside `HUB_PROJECTS_ROOT` (rejecting escaping symlinks) and relative bind mounts are checked against it.
+  - If `candidate_dir` does not exist on disk, named-volume and volume-less registrations succeed, while any relative bind mount is rejected (`422 COMPOSE_SECURITY_VIOLATION`).
+- **Detail / Create / Patch Response (`201 Created` / `200 OK`):** Returns `app_id`, `name`, `description`, `source_type`, `source_url`, `source_ref`, `manifest_version`, `subdomain`, `routing_enabled` (`false` in M1), `desired_state`, `actual_state`, `created_at`, and `updated_at`. Raw YAML, secret material, session data, and host paths are never returned.
+- **Metadata Update (`PATCH /api/v1/apps/{app_id}`):** M1 permits only `name` and/or `description` (at least one required, `extra="forbid"`), updating only those database columns while preserving `manifest_yaml` and `compose_yaml` as immutable registration-time snapshots.
+- **Non-Destructive Unregister (`DELETE /api/v1/apps/{app_id}`):** Enforces lifecycle state guard (`registered` or `stopped` only; returns `409 STATE_OR_LOCK_CONFLICT` otherwise), marks `desired_state="unregistered"`, `actual_state="unregistered"`, `routing_enabled=false`, and `unregistered_at`, preserves historical DB/audit records, excludes the app from active registry queries, and returns `204 No Content`.
 
 ### 4.3 Live Log Streaming (`API-01 — ACCEPTED`)
 - Implemented in **M4** using **Server-Sent Events (SSE)** over `GET /api/v1/apps/{app_id}/logs/stream` (`Content-Type: text/event-stream`), compatible with Caddy streaming and standard browser `EventSource`.

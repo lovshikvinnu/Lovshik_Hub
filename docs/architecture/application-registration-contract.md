@@ -1,7 +1,8 @@
 # Lovshik Hub — Application Registration Contract
 
-> **Document Status:** Milestone 0 (Finalized M1 Validation Baseline — `ARC-01`, `ARC-02`, `ARC-03` ACCEPTED; `ADR-007` ACCEPTED)  
-> **Last Updated:** 2026-12-19
+> **Document Status:** Milestone 0 + T5 Owner Contract Finalization (`ARC-01`, `ARC-02`, `ARC-03` ACCEPTED; `ADR-007` ACCEPTED)
+>
+> **Last Updated:** 2026-12-21
 
 ---
 
@@ -69,12 +70,12 @@ schema_version: "1.0"
 | :--- | :--- | :--- | :--- |
 | `schema_version` | Yes | string | Contract version (`"1.0"`). |
 | `app` | Yes | object | Identity and source metadata (`id`, `name`, `description`, `source`). |
-| `runtime` | Yes | object | Compose file reference (`compose.yaml`), entrypoint service, internal HTTP port, optional TCP/UDP port declarations, and resource defaults. |
-| `routing` | No | object | Desired HTTP/HTTPS subdomain routing metadata for Caddy (`enabled` defaults to `false`; registration never auto-exposes publicly). |
+| `runtime` | Yes | object | Compose file reference (`compose.yaml`), entrypoint service, internal HTTP port, optional TCP/UDP port declarations, and optional resource hints. |
+| `routing` | No | object | Desired HTTP/HTTPS subdomain routing metadata for Caddy (`enabled` defaults to `false` and `enabled: true` is rejected in M1; registration never auto-exposes publicly). |
 | `healthcheck` | Yes | object | Readiness/liveness endpoint parameters. |
 | `env` | No | object | Non-secret defaults and required secret key names (never literal values). |
 | `storage` | No | list | Named persistent volumes and backup eligibility flags. |
-| `backup` | No | object | Optional structured pre-backup / post-backup container hook declarations and retention hints (`M5`). |
+| `backup` | No | object | Optional backup strategy (`volume_only`, `hook_plus_volume`, `none`) and structured container hook declarations (`M5` execution). |
 
 ---
 
@@ -95,10 +96,17 @@ M1 registration validation MUST enforce all of the following:
    - Reserved IDs (`hub`, `caddy`, `agent`, `system`, `admin`, `api`) are rejected (`422`).
    - Duplicate `app.id` (or colliding subdomain) against existing registrations is rejected (`409 Conflict`, `code: "DUPLICATE_APP_ID"`).
 6. **Required Sections & Field Types:** Validate presence and types of `schema_version`, `app`, `runtime`, and `healthcheck`.
+   - **Application Source (`SYS-05 — ACCEPTED`, T5 Clarification):**
+     - `git`: requires `repository_url` (`https://` or `ssh://`; rejects `file://`, local filesystem paths, unsupported schemes, and embedded `username:password@` credentials) and `default_ref` (non-empty Git ref). Validation performs zero network access or repository cloning.
+     - `oci`: requires `image` (non-empty OCI image reference without embedded credentials) and `digest` (immutable `sha256:<64-hex-character-digest>`). Tag-only or mutable image references without an immutable `sha256:` digest are rejected as deployment identity. Validation performs zero image pulls or registry requests, and preserves the digest for deployment provenance.
+   - **Routing (`M1` Invariant):** `routing.enabled` defaults to `false`. Supplying `routing.enabled: true` is **rejected** during M1 static validation (`422`), because M1 must not silently accept a request that the M1 database invariant (`routing_enabled = 0`) cannot represent. Routing activation remains deferred to M3+.
+   - **Healthcheck (`T5` Clarification):** `path` must start with `/`; `interval_seconds > 0`; `timeout_seconds > 0`; `retries >= 1`; `start_period_seconds >= 0`; and `timeout_seconds < interval_seconds`. Upper healthcheck timeout ceilings and operational enforcement remain deferred to M3 (`IMP-LC-01`).
+   - **Backup (`T5` Clarification):** Optional `backup.strategy` must be one of `volume_only`, `hook_plus_volume`, or `none`. Structured `pre_backup_hook` fields (`service`, `command` list) are validated statically only; shell strings, shell wrappers, arbitrary host commands, and unsupported structures are rejected. Hook execution remains deferred to M5.
 7. **Ports & Resource Values:**
-   - `runtime.internal_port` and declared `runtime.ports[].container_port` must be integers in `1..65535`.
+   - `runtime.internal_port` and declared `runtime.ports[].container_port` must be strict integers in `1..65535` (booleans rejected).
+   - `runtime.ports` declares `name`, `service`, `container_port`, `protocol` (`tcp` | `udp`), and `host_expose_requested` (strict boolean). Do **not** define a `host_port` manifest property. `host_expose_requested` is a request only, never automatic authorization; static registration validation never grants host exposure or creates a host binding.
    - Manifests must not claim host ports `80` or `443` directly.
-   - `runtime.resources.memory_mb` and `runtime.resources.cpus` must be positive numbers within Hub ceiling bounds.
+   - `runtime.resources`, `runtime.resources.memory_mb`, and `runtime.resources.cpus` are **optional** in M1. When supplied, `memory_mb` and `cpus` must be positive, finite numbers (rejecting booleans, `NaN`, `inf`/`-inf`, `0`, negative values, and non-numeric types). M1 does **not** enforce upper ceilings, define `Settings` ceiling fields, or treat the 7.6 GiB WSL2 host memory budget as an individual application limit; authoritative resource ceilings and actual cgroup enforcement are deferred to **M4** and require a separate owner-approved decision.
 8. **Literal Secret Rejection:**
    - `env.required_secrets` accepts key names and descriptions only.
    - Reject literal secret values or sensitive credential keys/patterns in `env.defaults` (e.g., keys matching `*PASSWORD*`, `*SECRET*`, `*TOKEN*`, `*PRIVATE_KEY*`, `*API_KEY*` with non-empty literal values, or token/key value signatures such as `AGE-SECRET-KEY-`, `BEGIN ... PRIVATE KEY`, `ghp_`, `github_pat_`).
@@ -121,8 +129,10 @@ Lovshik Hub does **not** attempt to reimplement the full Docker Compose specific
     - **Relative bind mounts** are permitted only when their resolved source path remains strictly inside the application's registered project directory.
     - **Rejected unconditionally:** absolute host paths; paths that escape the registered project directory via `..` traversal or symlinks; Docker socket mounts (`/var/run/docker.sock`, `/run/docker.sock`), Hub runtime sockets, and sensitive host system paths regardless of short or long syntax; and anonymous host bind mounts or ambiguous short/long volume syntax that cannot be validated safely.
     - Hub never resolves or accepts volume source paths outside the registered application project directory.
-  - `ports`: Reject direct host port bindings on `80` or `443`, and reject host-port bindings not explicitly declared in `hub-app.yaml` (`ARC-02`).
-  - `environment`: Reject plaintext literal secret patterns matching the manifest secret rules.
+    - **Point-in-Time Limitation:** Registration-time relative bind-mount containment is a point-in-time static check against the canonical registered project directory. M3 deployment-time validation MUST re-verify the project directory and bind mounts immediately before deployment.
+  - `ports`: Reject direct host port bindings on `80` or `443`, and reject host-port bindings not explicitly declared in `hub-app.yaml` (`ARC-02`). Every Compose published port must match a declared `runtime.ports[]` entry for the target `service` and `protocol`, and its container-side port must match `container_port`. `expose` is internal-only and is not equivalent to publishing a host port. Supported short and long port syntax is validated conservatively; ranges, host-only/ambiguous, or unrecognized forms are rejected (`422`, `code: "COMPOSE_SECURITY_VIOLATION"`).
+  - `environment`: Reject plaintext literal secret patterns matching the manifest secret rules (supports clearly defined mapping and `KEY=VALUE` list forms; ambiguous forms rejected without echoing secret values).
+  - **Unknown Compose Fields:** Lovshik Hub validates the security-focused Compose subset above in M1 rather than reimplementing the full Compose specification. Fields outside this subset are permitted on valid service/network/volume mappings unless they violate root/service structural checks, and full Compose schema normalization remains deferred to M3 `docker compose config` inside the execution agent.
 
 ### 6.3 Separation: Registration Validation (M1) vs. Deployment-Time Validation (M3)
 | Validation Phase | Milestone | Environment Needed | Responsibilities |
@@ -153,9 +163,11 @@ To support crash-consistent application backups (such as `pg_dump` before snapsh
 
 ---
 
-## 8. Illustrative Manifest (`hub-app.yaml`)
+## 8. Illustrative Manifests (`hub-app.yaml`)
 
-> **Note:** Illustrative example aligned with `ARC-01`, `ARC-02`, `ARC-03`, `SYS-05`, and Section 7 backup hook rules.
+> **Note:** Illustrative examples aligned with `ARC-01`, `ARC-02`, `ARC-03`, `SYS-05`, T5 contract clarifications, and Section 7 backup hook rules.
+
+### 8.1 Git Source Example
 
 ```yaml
 schema_version: "1.0"
@@ -184,7 +196,7 @@ runtime:
     cpus: 1.0
 
 routing:
-  enabled: false # Never publicly exposed automatically on registration
+  enabled: false # Never publicly exposed automatically on registration; true is rejected in M1
   subdomain: fieldsense # Resolves to fieldsense.localhost in dev (SYS-04)
 
 healthcheck:
@@ -213,15 +225,58 @@ storage:
     backup: true
 
 backup:
-  strategy: hook_plus_volume
+  strategy: hook_plus_volume # "volume_only" | "hook_plus_volume" | "none"
   pre_backup_hook:
     service: db
     command: ["pg_dump", "-U", "fieldsense", "fieldsense"]
 ```
 
+### 8.2 OCI Source Example (`SYS-05`)
+
+```yaml
+schema_version: "1.0"
+
+app:
+  id: tymora
+  name: Tymora
+  description: Portfolio analytics service
+  source:
+    type: oci
+    image: ghcr.io/example/tymora
+    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+runtime:
+  compose_file: compose.yaml
+  entrypoint_service: web
+  internal_port: 8080
+
+routing:
+  enabled: false
+  subdomain: tymora
+
+healthcheck:
+  path: /healthz
+  interval_seconds: 20
+  timeout_seconds: 5
+  retries: 3
+  start_period_seconds: 10
+```
+
 ---
 
-## 9. Open Implementation Details (Post-M1)
+## 9. T5 Contract Clarifications vs. Deferred Features
 
+### 9.1 Finalized T5 Static Validation Clarifications (M1)
+- `runtime.resources`, `memory_mb`, and `cpus` are optional in M1 and validated as positive finite numbers without inventing upper ceilings.
+- `app.source` schemas are finalized separately for `git` (`repository_url`, `default_ref`) and `oci` (`image`, `digest` with `sha256:<64-hex>`).
+- `runtime.ports[]` excludes `host_port` and matches Compose published ports by `service`, `container_port`, and `protocol`.
+- `routing.enabled: true` is rejected in M1 to preserve the M1 `routing_enabled = 0` database invariant.
+- `healthcheck` enforces relational and positivity bounds (`timeout_seconds < interval_seconds`, `retries >= 1`, `start_period_seconds >= 0`) without upper timeout ceilings.
+- `backup.strategy` allows `volume_only`, `hook_plus_volume`, and `none`.
+
+### 9.2 Open Implementation Details (Post-M1)
 - **OPEN IMPLEMENTATION DETAIL (IMP-ARC-02 — M2/M3):** Exact `runtime.ports` host bind IP restriction field (e.g., `127.0.0.1` vs. LAN interface) when owner approval is granted (`ARC-02`).
 - **OPEN IMPLEMENTATION DETAIL (IMP-ARC-03 — M2):** Storage representation and diff format for owner-approved operator overrides (`ARC-03`) in SQLite and `config/`.
+- **OPEN IMPLEMENTATION DETAIL (IMP-LC-01 — M3):** Healthcheck timeout ceilings and operational polling enforcement (`adr-008-compose-project-isolation.md`).
+- **OPEN IMPLEMENTATION DETAIL (IMP-RES-01 — M4):** Authoritative per-application CPU/memory ceiling bounds and cgroup enforcement (`implementation-roadmap.md`).
+- **OPEN IMPLEMENTATION DETAIL (IMP-BKP-02 — M5):** Runtime backup hook execution allowlists, timeouts, and output caps (`adr-010-backup-restore-migration.md`).

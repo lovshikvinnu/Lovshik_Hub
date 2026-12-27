@@ -47,3 +47,6 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# Knowledge graph / generated analysis artifacts
+graphify-out/

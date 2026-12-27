@@ -27,13 +27,14 @@ Browser authentication uses **server-side session records** stored in SQLite (`s
 
 | Control | Baseline Specification |
 | :--- | :--- |
-| **Cookie Flags** | `HttpOnly=true`, `SameSite=Lax`, `Secure=true` in production |
-| **Session Store** | Server-side session records in SQLite (opaque cryptographically random session ID; hashed or high-entropy token reference) |
-| **Absolute Lifetime** | **12 hours** (`43200` seconds) maximum from login; non-extendable |
-| **Idle Timeout** | **30 minutes** (`1800` seconds) configurable idle expiration (`last_seen_at` sliding check) |
-| **Password Hashing** | **Argon2id** |
-| **CSRF Protection** | Required for all cookie-authenticated state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding `POST /api/v1/auth/login`) via CSRF token header (`X-CSRF-Token`) bound to the active session |
-| **Session Invalidation** | Logout deletes/revokes the active session; password rotation revokes **all** existing sessions for the account |
+| **Cookie Flags** | `HttpOnly=true`, `SameSite=Lax`, `Secure=true` in production (`path=/`, cookie name from `Settings.cookie_name`) |
+| **Session Store** | Server-side session records in SQLite (`sessions` table storing SHA-256 hashes of opaque 256-bit URL-safe session and CSRF tokens; raw session token never stored or returned in JSON) |
+| **Absolute Lifetime** | **12 hours** (`43200` seconds) maximum from login; non-extendable by activity |
+| **Idle Timeout** | **30 minutes** (`1800` seconds) configurable idle expiration (`last_seen_at` sliding check updated on valid authenticated requests) |
+| **Password Hashing & Policy** | **Argon2id** (`argon2-cffi` defaults); 12–128 characters, non-empty/non-whitespace, no NUL bytes, no silent truncation; constant-time verification with dummy-hash timing equalization |
+| **CSRF Protection** | Required via `X-CSRF-Token` header on all cookie-authenticated state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding `POST /api/v1/auth/login`); hashed with SHA-256 and verified via `hmac.compare_digest` |
+| **Session Invalidation** | Logout revokes the active session (`revoked_at`) and clears the cookie with matching attributes; password rotation revokes **all** unrevoked sessions for the account |
+| **Default-Deny Policy** | Centralized `ApiV1AuthMiddleware` + `/api/v1` router dependency require an active admin session for all HTTP endpoints (including unversioned paths, unknown routes, alternate methods, and trailing-slash variants), except exact `POST /api/v1/auth/login` and exact `GET /health` |
 
 ### 2.2 Local Development `Secure` Cookie Strategy
 - **`Secure=true` is mandatory in production** and must never be silently disabled in production deployments.
@@ -61,15 +62,20 @@ The initial admin account is provisioned exclusively via a local CLI command ind
   `python -m hub.cli admin rotate-password --username <username>`
 
 ### 3.2 Behavioral Rules
-1. **Interactive Secret Input:** Both commands MUST prompt interactively for the password (and confirmation) using masked terminal input (`getpass`). Plaintext `--password` CLI flags are **forbidden** so credentials never appear in shell history, process lists, or logs.
-2. **No Default Credentials:** Lovshik Hub ships with zero built-in/default username or password.
-3. **Argon2id Hashing:** Passwords are validated for minimum policy requirements and hashed with **Argon2id** before storage.
+1. **Interactive Secret Input:** Both commands prompt interactively for the password and confirmation using masked terminal input (`getpass`). Plaintext `--password` CLI flags are **rejected** by `argparse` so credentials never appear in shell history, process lists, or logs.
+2. **No Default Credentials & Password Policy:** Lovshik Hub ships with zero built-in/default username or password. Passwords must be 12–128 characters, non-empty/non-whitespace, free of NUL bytes, and are never silently truncated; usernames must match `^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$`.
+3. **Argon2id Hashing:** Passwords are validated for minimum policy requirements and hashed with **Argon2id** (`argon2-cffi` defaults) before storage.
 4. **First-Admin-Only Creation (`bootstrap`):**
-   - Succeeds **only when zero admin users exist** in the database.
-   - If an admin account already exists, `bootstrap` MUST exit with a non-zero status code and refuse to create or overwrite an account, directing the operator to `rotate-password`.
+   - Succeeds **only when zero admin users exist** in the database (enforced by application check and `uq_users_single_admin_m1`).
+   - If an admin account already exists, `bootstrap` exits with status `1` and refuses to create or overwrite an account, directing the operator to `rotate-password`.
 5. **Password Rotation (`rotate-password`):**
-   - Verifies the target admin account exists, hashes the new password with **Argon2id**, updates the credential record, and **immediately revokes all existing server-side sessions** for that user.
-6. **Audit Events:** Both `bootstrap` and `rotate-password` emit immutable audit events (`auth.admin.bootstrapped`, `auth.admin.password_rotated`) without logging credential material.
+   - Verifies the target admin account exists and is active, hashes the new password with **Argon2id**, updates `password_hash` and `updated_at`, and **immediately revokes all existing unrevoked sessions** (`revoked_at`) in the same atomic transaction.
+6. **Audit Events:** Both `bootstrap` and `rotate-password` emit immutable audit events (`auth.admin.bootstrapped`, `auth.admin.password_rotated`) atomically with `actor_type="cli"`, `actor_id="local-cli"`, `source_ip=None`, `request_id=None`, without logging credential material.
+
+### 3.3 M1 Login & Logout Audit Actions (`hub/auth/`)
+- `auth.login.success`: Recorded atomically in the login transaction (`actor_type="admin"`, `actor_id=<user.id>`, `target_type="user"`, `target_id=<user.id>`, ASGI peer `source_ip` without trusting `X-Forwarded-For`).
+- `auth.login.failed`: Recorded via `record_failure_event()` in an independent audit transaction (`actor_type="anonymous"`, `actor_id=None`, `target_type="user"`, `target_id="authentication"`, generic `details={"reason":"invalid_credentials"}` with zero submitted username/password leakage).
+- `auth.logout`: Recorded atomically with session `revoked_at` update (`actor_type="admin"`, `actor_id=<user.id>`, `target_type="session"`, `target_id=<session.id>`).
 
 ---
 
@@ -140,8 +146,9 @@ Every privileged and state-mutating administrative operation MUST produce an imm
 ### Required Audit Fields
 - `event_id` (UUID/ULID)
 - `timestamp` (UTC ISO-8601)
-- `actor_id` & `actor_type` (`admin`, `user`, `api_token`, `cli`, `system`)
-- `source_ip` (or `local-cli` for CLI bootstrap/rotation)
+- `actor_id` & `actor_type` (`admin`, `user`, `api_token`, `cli`, `system`, `anonymous`) — identifies who initiated the operation (`actor_id` is `NULL` when `actor_type == 'anonymous'` and non-empty for all other actor types)
+- `source_ip` (nullable client IP from the ASGI connection for HTTP events; CLI events use `source_ip=None` — do not fabricate an IP address)
+- `request_id` (nullable HTTP correlation ID propagated via `X-Request-ID`, separate from actor identity and `source_ip`; `None` outside HTTP requests such as CLI operations)
 - `action` (e.g., `auth.admin.bootstrapped`, `auth.admin.password_rotated`, `auth.login.success`, `auth.login.failed`, `auth.logout`, `app.register`, `app.update`, `app.unregister`, `app.purge`, `app.override.update`, `app.deploy`, `app.stop`, `secret.updated`, `backup.created`, `backup.restored`)
 - `target_type` & `target_id`
 - `outcome` (`success`, `failure`, `denied`)
@@ -149,4 +156,35 @@ Every privileged and state-mutating administrative operation MUST produce an imm
 
 ### Audit Integrity Rules
 - Audit records are append-only via the API (no `PUT`/`PATCH`/`DELETE` endpoints on audit events).
+- Protected at both the ORM layer (`hub/db/guards.py` `before_flush` guard) and the SQLite database layer (`trg_audit_events_prevent_update`, `trg_audit_events_prevent_delete`, and per-connection `PRAGMA recursive_triggers=ON`).
 - Included in Layer 1 Hub backups (`BKP-01`, `ADR-010`).
+
+### Audit Writer Service & Responsibilities (`hub/audit/`)
+- Validates required fields (`action`, `target_type`, `target_id`), `AuditOutcome` (`success`, `failure`, `denied`), and `AuditActorType` (`admin`, `user`, `api_token`, `cli`, `system`, `anonymous`).
+- Enforces the actor consistency invariant: `actor_id` MUST be `NULL` when `actor_type == 'anonymous'` and non-empty (`<= 64` chars) for all other actor types.
+- Generates UUIDv4 event IDs (`id`), timezone-aware UTC timestamps (`created_at`), and keeps network peer `source_ip`, actor identity (`actor_type`/`actor_id`), and HTTP correlation `request_id` cleanly separated (resolving `request_id` from request context when omitted, while CLI events may pass `request_id=None` and `source_ip=None` without fabricating IP addresses).
+- Keeps audit-writing logic separate from ORM model definitions and never creates tables, migrations, or API endpoints.
+
+### Transaction Ownership & Calling Sequences
+1. **Successful Operations (`record_event`):**
+   - The caller owns the business transaction (`OrmSession`).
+   - Caller performs business mutations on `session`, calls `record_event(session, ..., outcome="success")`, and then explicitly calls `session.commit()`.
+   - `record_event()` only stages (`session.add(event)`) the validated `AuditEvent` onto the caller's existing session; it **never** commits, rolls back, or closes `session`.
+   - Business state changes and the audit record succeed or roll back atomically together.
+2. **Failed or Denied Operations (`record_failure_event`):**
+   - If a business transaction failed or must be aborted, the caller **must first roll back** its business `OrmSession` (`session.rollback()`).
+   - Caller then invokes `record_failure_event(..., outcome="failure" | "denied")`.
+   - `record_failure_event()` opens a separate, short-lived `OrmSession` from the configured `session_factory` (`hub.db.session.get_session_factory()` by default), writes and commits the audit record in its own independent transaction, rolls back that audit session on error, and closes it in `finally`.
+   - It never reuses a failed business session and never silently alters the transaction state of the caller's original session.
+
+### Metadata Sanitization & Deterministic Serialization (`hub/audit/sanitizer.py`)
+- Rejects non-mapping top-level `details` payloads and non-string mapping keys (`AuditValidationError`).
+- Redacts values to `"[REDACTED]"` for sensitive keys (including passwords, password hashes, session/API credential hashes such as `session_hash`, `session_token_hash`, `api_hash`, and `api_token_hash`, CSRF tokens/hashes, API tokens/keys, credentials, private/age/signing keys, authorization headers, cookies, environment variable maps, database URLs, and tracebacks) without redacting generic non-secret hash keys (such as `commit_hash` or `manifest_hash`), and for known sensitive string patterns (PEM private keys, `AGE-SECRET-KEY-`, Argon2/bcrypt hashes, Bearer/Basic/Cookie/`X-CSRF-Token` headers, `hub_session=` cookie values, credentialed URLs, database connection URLs, exception tracebacks, and host filesystem paths).
+- Replaces unsupported object types (including arbitrary class instances, `Exception` objects, `bytes`, `Path`, non-finite floats) with `"[UNSUPPORTED]"` without invoking `str()`/`repr()` fallbacks; bounds nesting depth (`max_depth = 16`) and breaks cycles with `"[TRUNCATED]"`.
+- Serializes sanitized mappings deterministically with `json.dumps(..., sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))`.
+- **Limitation:** The sanitizer is a **defensive filter, not a universal secret detector**. Not every arbitrary secret or credential format can be automatically detected without destroying legitimate operational metadata (such as commit SHAs or OCI digests); callers remain responsible for never passing raw secret values into audit metadata.
+
+### Audit Error Handling
+- Invalid inputs or metadata contract violations raise `AuditValidationError` before any database session is opened or mutated.
+- Database persistence errors during independent failure/denied recording are rolled back on the audit session, logged server-side, and raised as `AuditPersistenceError` so callers never falsely treat an unpersisted failure event as recorded.
+- If `commit()` succeeds on the independent audit session and a subsequent `close()` fails, the event is not retried or duplicated; the failure is logged safely and raised distinctly as `AuditCleanupError` (carrying the committed `.event`, separate from `AuditPersistenceError`).

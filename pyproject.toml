@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lovshik-hub"
+version = "0.1.0"
+description = "Lovshik Hub central infrastructure and application orchestration platform"
+readme = "docs/architecture/system-architecture.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168.3,<0.169.0",
+    "uvicorn[standard]>=0.58.0,<0.59.0",
+    "sqlalchemy>=2.1.10,<2.2.0",
+    "alembic>=1.20.1,<1.21.0",
+    "pydantic>=2.14.4,<3.0.0",
+    "PyYAML>=6.0.5,<7.0.0",
+    "argon2-cffi>=25.1.0,<26.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pip-tools>=7.7.0,<7.8.0",
+    "pytest>=9.2.0,<10.0.0",
+    "pytest-cov>=7.1.0,<8.0.0",
+    "httpx>=0.29.0,<0.30.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["hub*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
