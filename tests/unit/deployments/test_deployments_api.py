@@ -117,7 +117,7 @@ class _FakeAgentClient:
             "source_revision": "a" * 40,
             "override_sha256": "b" * 64,
             "override_yaml": "services: {}\n",
-            "image_tags": {"web": "lovshik-hub/akira-web:abcdef123456"},
+            "image_tags": {"web": "lovshik-hub/akira/web:abcdef123456"},
             "log_tail": "deployed ok",
         }
 
@@ -264,7 +264,11 @@ def test_deploy_failure_no_auto_rollback_lock_release_rollback_stop_purge(env_se
         assert dep2 is not None and dep2.status == DeploymentStatus.FAILED.value
         assert dep2.failure_phase == "healthcheck"
         assert dep2.log_tail == "boot failed"
-        assert db.get(App, app_row_id).actual_state == AppActualState.FAILED.value  # type: ignore[union-attr]
+        app_after_fail = db.get(App, app_row_id)
+        assert app_after_fail is not None
+        assert app_after_fail.actual_state == AppActualState.FAILED.value
+        # Failed deploy must NOT overwrite active_deployment_id.
+        assert app_after_fail.active_deployment_id == dep1_id
 
     # 3. Rollback to failed deployment rejected (409); rollback to succeeded dep1 succeeds
     assert (
@@ -362,3 +366,101 @@ def test_deploy_failure_no_auto_rollback_lock_release_rollback_stop_purge(env_se
         assert "app.rollback" in audit_actions
         assert "app.stop.completed" in audit_actions
         assert "app.purge.completed" in audit_actions
+
+
+def test_start_restart_carry_forward_and_unexpected_worker_exception_and_oci_override(env_setup) -> None:
+    client, csrf, sf, fake_agent = env_setup
+    hdrs = {"X-CSRF-Token": csrf}
+
+    # Register git app
+    assert (
+        client.post(
+            "/api/v1/apps",
+            headers=hdrs,
+            json={"manifest_yaml": SIMPLE_MANIFEST, "compose_yaml": SIMPLE_COMPOSE},
+        ).status_code
+        == 201
+    )
+    with sf() as db:
+        app_row_id = db.scalars(select(App).where(App.app_id == "akira")).one().id
+        # Force stopped state with NO prior succeeded deployment -> start returns 409.
+        app_row = db.get(App, app_row_id)
+        assert app_row is not None
+        app_row.actual_state = AppActualState.STOPPED.value
+        db.commit()
+
+    assert client.post("/api/v1/apps/akira/start", headers=hdrs).status_code == 409
+
+    # Deploy once to create a succeeded deployment with provenance.
+    r_dep = client.post("/api/v1/apps/akira/deploy", headers=hdrs)
+    assert r_dep.status_code == 202
+    _wait_for_lock_clear(sf, app_row_id)
+
+    # Restart carries forward prior source_revision & image_tags.
+    fake_agent.deploy_calls.clear()
+    r_restart = client.post("/api/v1/apps/akira/restart", headers=hdrs)
+    assert r_restart.status_code == 202
+    _wait_for_lock_clear(sf, app_row_id)
+    restart_params = fake_agent.deploy_calls[-1]
+    assert restart_params.source.pinned_revision == "a" * 40  # type: ignore[attr-defined]
+    assert restart_params.pinned_image_tags == {"web": "lovshik-hub/akira/web:abcdef123456"}  # type: ignore[attr-defined]
+
+    # Stop then start also carries forward prior provenance.
+    assert client.post("/api/v1/apps/akira/stop", headers=hdrs).status_code == 202
+    _wait_for_lock_clear(sf, app_row_id)
+    fake_agent.deploy_calls.clear()
+    r_start = client.post("/api/v1/apps/akira/start", headers=hdrs)
+    assert r_start.status_code == 202
+    _wait_for_lock_clear(sf, app_row_id)
+    start_params = fake_agent.deploy_calls[-1]
+    assert start_params.source.pinned_revision == "a" * 40  # type: ignore[attr-defined]
+    assert start_params.pinned_image_tags == {"web": "lovshik-hub/akira/web:abcdef123456"}  # type: ignore[attr-defined]
+
+    # Unexpected non-AgentClientError exception inside deploy_stack still releases lock & marks failed.
+    fake_agent.deploy_error = RuntimeError("unexpected boom")
+    r_boom = client.post("/api/v1/apps/akira/deploy", headers=hdrs)
+    assert r_boom.status_code == 202
+    boom_id = r_boom.json()["deployment_id"]
+    _wait_for_lock_clear(sf, app_row_id)
+    fake_agent.deploy_error = None
+    with sf() as db:
+        boom_dep = db.get(Deployment, boom_id)
+        assert boom_dep is not None and boom_dep.status == DeploymentStatus.FAILED.value
+        assert boom_dep.failure_phase == "agent_error"
+
+    # source_ref override on digest-pinned OCI app returns 422 MANIFEST_VALIDATION_FAILED.
+    oci_manifest = f"""
+schema_version: "1.0"
+app:
+  id: tymora
+  name: Tymora
+  source:
+    type: oci
+    image: ghcr.io/example/tymora
+    digest: sha256:{'0' * 64}
+runtime:
+  compose_file: compose.yaml
+  entrypoint_service: web
+  internal_port: 8000
+healthcheck:
+  path: /health
+  interval_seconds: 15
+  timeout_seconds: 5
+  retries: 3
+  start_period_seconds: 10
+"""
+    assert (
+        client.post(
+            "/api/v1/apps",
+            headers=hdrs,
+            json={"manifest_yaml": oci_manifest, "compose_yaml": SIMPLE_COMPOSE},
+        ).status_code
+        == 201
+    )
+    r_oci_ref = client.post(
+        "/api/v1/apps/tymora/deploy",
+        headers=hdrs,
+        json={"source_ref": "latest"},
+    )
+    assert r_oci_ref.status_code == 422
+    assert r_oci_ref.json()["code"] == "MANIFEST_VALIDATION_FAILED"

@@ -715,6 +715,22 @@ class EffectiveConfig(BaseModel):
         return value
 
 
+def _validate_image_tags_map(value: dict[str, str], *, require_nonempty: bool = True) -> dict[str, str]:
+    if require_nonempty and not value:
+        raise ValueError("image_tags must contain at least one service mapping.")
+    for svc, ref in value.items():
+        if not _SERVICE_NAME_RE.fullmatch(svc):
+            raise ValueError("Invalid service name in image_tags.")
+        if (
+            not isinstance(ref, str)
+            or not ref.strip()
+            or "\x00" in ref
+            or any(ch.isspace() for ch in ref)
+        ):
+            raise ValueError("Invalid image reference in image_tags.")
+    return value
+
+
 class RollbackTarget(BaseModel):
     """Immutable provenance target required for ``action='rollback'``."""
 
@@ -735,14 +751,7 @@ class RollbackTarget(BaseModel):
     @field_validator("image_tags")
     @classmethod
     def _validate_image_tags(cls, value: dict[str, str]) -> dict[str, str]:
-        if not value:
-            raise ValueError("image_tags must contain at least one service mapping.")
-        for svc, ref in value.items():
-            if not _SERVICE_NAME_RE.fullmatch(svc):
-                raise ValueError("Invalid service name in image_tags.")
-            if not isinstance(ref, str) or not ref.strip() or "\x00" in ref or any(ch.isspace() for ch in ref):
-                raise ValueError("Invalid image reference in image_tags.")
-        return value
+        return _validate_image_tags_map(value, require_nonempty=True)
 
 
 class DeployStackParams(BaseModel):
@@ -759,6 +768,7 @@ class DeployStackParams(BaseModel):
     compose_yaml: str
     effective_config: EffectiveConfig
     rollback_target: RollbackTarget | None = None
+    pinned_image_tags: dict[str, str] | None = None
     health_wait_timeout_s: int = 300
     health_poll_interval_s: int = 2
     retain_image_tags: int = 3
@@ -801,12 +811,23 @@ class DeployStackParams(BaseModel):
     def _validate_retain_tags(cls, value: Any) -> int:
         return _validate_strict_int_range(value, "retain_image_tags", lo=1, hi=10)
 
+    @field_validator("pinned_image_tags")
+    @classmethod
+    def _validate_pinned_image_tags(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        return _validate_image_tags_map(value, require_nonempty=True)
+
     @model_validator(mode="after")
     def _validate_rollback_pairing(self) -> DeployStackParams:
         if self.action == "rollback" and self.rollback_target is None:
             raise ValueError("rollback_target is required when action is 'rollback'.")
         if self.action != "rollback" and self.rollback_target is not None:
             raise ValueError("rollback_target is only permitted when action is 'rollback'.")
+        if self.pinned_image_tags is not None and self.action not in ("start", "restart"):
+            raise ValueError(
+                "pinned_image_tags is only permitted when action is 'start' or 'restart'."
+            )
         return self
 
 

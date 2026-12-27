@@ -38,6 +38,7 @@ from hub.agent.docker_inspect import (
 )
 from hub.agent.git_source import GitSourceError, GitSourceManager
 from hub.agent.protocol import (
+    MAX_REQUEST_BYTES,
     AgentErrorCode,
     DeployStackParams,
     EffectiveConfig,
@@ -321,6 +322,15 @@ def build_override_document(
                 )
             svc_override["image"] = pinned_img
             image_tags[svc_name] = pinned_img
+        elif params.action in ("start", "restart") and params.pinned_image_tags is not None:
+            pinned_img = params.pinned_image_tags.get(svc_name)
+            if not pinned_img:
+                raise ComposePolicyError(
+                    f"Pinned image tags missing entry for service '{svc_name}'.",
+                    phase="override",
+                )
+            svc_override["image"] = pinned_img
+            image_tags[svc_name] = pinned_img
         elif params.source.type == "oci":
             pinned_oci = f"{params.source.source_url}@{source_revision}"
             if svc_name == eff.entrypoint_service:
@@ -328,9 +338,13 @@ def build_override_document(
                 image_tags[svc_name] = pinned_oci
             elif isinstance(svc_mapping.get("image"), str):
                 image_tags[svc_name] = svc_mapping["image"]
+        elif params.action in ("start", "restart"):
+            # Do not fabricate a new :<deployment_id> tag when reusing existing images.
+            if isinstance(svc_mapping.get("image"), str) and svc_mapping["image"]:
+                image_tags[svc_name] = svc_mapping["image"]
         else:
-            # Git source: assign immutable local tag to built services; record tag for pulled ones.
-            local_tag = f"{_TAG_PREFIX}{app_id}-{svc_name}:{short_tag}"
+            # Git deploy: namespace repo by app_id/service to prevent prefix collisions.
+            local_tag = f"{_TAG_PREFIX}{app_id}/{svc_name}:{short_tag}"
             if svc_mapping.get("build") is not None:
                 svc_override["image"] = local_tag
             image_tags[svc_name] = local_tag
@@ -390,6 +404,20 @@ def verify_post_merge_compose_config(
         for b in effective_config.approved_ports
     }
 
+    # Inspect top-level networks for aliased hub_ingress or unauthorized external networks.
+    ingress_net_keys: set[str] = {"hub_ingress"}
+    top_networks = parsed.get("networks")
+    if isinstance(top_networks, dict):
+        for net_key, net_cfg in top_networks.items():
+            net_name = net_cfg.get("name") if isinstance(net_cfg, dict) else None
+            if net_key == "hub_ingress" or net_name == "hub_ingress":
+                ingress_net_keys.add(net_key)
+                continue
+            if isinstance(net_cfg, dict) and net_cfg.get("external"):
+                raise ComposePolicyError(
+                    f"External network '{net_key}' is forbidden in managed Compose stacks."
+                )
+
     for svc_name, svc_cfg in services.items():
         if not isinstance(svc_cfg, dict):
             raise ComposePolicyError(f"Service '{svc_name}' configuration is invalid.")
@@ -432,6 +460,11 @@ def verify_post_merge_compose_config(
                         code=AgentErrorCode.BIND_MOUNT_ESCAPE,
                     )
                 resolved_source = Path(os.path.realpath(source))
+                if _is_sensitive_host_path(str(resolved_source)):
+                    raise ComposePolicyError(
+                        f"Service '{svc_name}' bind mount resolves to a forbidden host path.",
+                        code=AgentErrorCode.BIND_MOUNT_ESCAPE,
+                    )
                 if not resolved_source.is_relative_to(canonical_root):
                     raise ComposePolicyError(
                         f"Service '{svc_name}' bind mount escapes the project directory.",
@@ -443,7 +476,9 @@ def verify_post_merge_compose_config(
         if isinstance(ports, list):
             for p in ports:
                 if not isinstance(p, dict):
-                    continue
+                    raise ComposePolicyError(
+                        f"Service '{svc_name}' has an invalid non-object published port entry."
+                    )
                 target_raw = p.get("target")
                 pub_raw = p.get("published")
                 proto = str(p.get("protocol") or "tcp").lower()
@@ -472,9 +507,9 @@ def verify_post_merge_compose_config(
                         f"Service '{svc_name}' published port does not match approved binding."
                     )
 
-        # Ingress network checks
+        # Ingress network checks (including aliased top-level keys pointing to hub_ingress)
         networks = svc_cfg.get("networks")
-        if isinstance(networks, dict) and "hub_ingress" in networks:
+        if isinstance(networks, dict) and any(k in ingress_net_keys for k in networks):
             if not effective_config.routing_enabled:
                 raise ComposePolicyError(
                     f"Service '{svc_name}' attached to hub_ingress while routing is disabled."
@@ -682,7 +717,7 @@ class StackManager:
                 pass
 
             for svc_name in service_names:
-                repo = f"{_TAG_PREFIX}{app_id}-{svc_name}"
+                repo = f"{_TAG_PREFIX}{app_id}/{svc_name}"
                 try:
                     images = client.images.list(name=repo)
                 except Exception:
@@ -798,8 +833,13 @@ class StackManager:
                             phase="source",
                             details=partial_provenance,
                         )
-                    if source_revision is None:
-                        source_revision = "0" * 40
+                    if not source_revision:
+                        raise ComposeExecutionError(
+                            "Missing pinned source_revision for start/restart.",
+                            code=AgentErrorCode.VALIDATION_ERROR,
+                            phase="source",
+                            details=partial_provenance,
+                        )
             else:
                 # OCI source: stage compose.yaml inside agent_runtime_dir/oci/<app_id>
                 if not source_revision:
@@ -814,6 +854,52 @@ class StackManager:
 
             assert source_revision is not None
             partial_provenance["source_revision"] = source_revision
+
+            # 1b. Checked-out compose.yaml integrity check for Git apps (all actions).
+            if params.source.type == "git":
+                try:
+                    compose_st = os.lstat(compose_file)
+                except OSError as exc:
+                    raise ComposeExecutionError(
+                        "Checked-out compose.yaml is missing.",
+                        code=AgentErrorCode.VALIDATION_ERROR,
+                        phase="validation",
+                        details=partial_provenance,
+                    ) from exc
+                if not stat.S_ISREG(compose_st.st_mode):
+                    raise ComposeExecutionError(
+                        "Checked-out compose.yaml must be a regular file (not a symlink).",
+                        code=AgentErrorCode.VALIDATION_ERROR,
+                        phase="validation",
+                        details=partial_provenance,
+                    )
+                max_compose_bytes = MAX_REQUEST_BYTES // 2
+                if compose_st.st_size > max_compose_bytes:
+                    raise ComposeExecutionError(
+                        "Checked-out compose.yaml exceeds maximum allowed size.",
+                        code=AgentErrorCode.VALIDATION_ERROR,
+                        phase="validation",
+                        details=partial_provenance,
+                    )
+                try:
+                    disk_bytes = compose_file.read_bytes()
+                    disk_bytes.decode("utf-8", errors="strict")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ComposeExecutionError(
+                        "Checked-out compose.yaml is unreadable or invalid UTF-8.",
+                        code=AgentErrorCode.VALIDATION_ERROR,
+                        phase="validation",
+                        details=partial_provenance,
+                    ) from exc
+                expected_sha = hashlib.sha256(params.compose_yaml.encode("utf-8")).hexdigest()
+                disk_sha = hashlib.sha256(disk_bytes).hexdigest()
+                if disk_sha != expected_sha:
+                    raise ComposeExecutionError(
+                        "Checked-out compose.yaml does not match registered compose.yaml.",
+                        code=AgentErrorCode.VALIDATION_ERROR,
+                        phase="validation",
+                        details=partial_provenance,
+                    )
 
             # 2. Re-run static validation
             try:
@@ -1169,7 +1255,7 @@ class StackManager:
                         logger.warning("Failed to remove network %s during purge.", nname)
 
                 if params.remove_images:
-                    prefix = f"{_TAG_PREFIX}{params.app_id}-"
+                    prefix = f"{_TAG_PREFIX}{params.app_id}/"
                     seen_tags: set[str] = set()
                     for img in client.images.list() or []:
                         for tag in getattr(img, "tags", None) or []:

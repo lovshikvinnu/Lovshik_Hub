@@ -118,6 +118,7 @@ def test_compose_reset_override_deploy_stop_and_purge_live(tmp_path: Path) -> No
             entrypoint_service="web",
             approved_ports=[],
         ),
+        pinned_image_tags={"web": "busybox:1.36", "noport": "busybox:1.36"},
         health_wait_timeout_s=30,
         health_poll_interval_s=2,
         retain_image_tags=2,

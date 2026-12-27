@@ -214,6 +214,12 @@ def resolve_effective_config(
         decl = declared_by_name.get(appr.port_name)
         if decl is None:
             continue
+        if (
+            decl.service != appr.service
+            or decl.container_port != appr.container_port
+            or decl.protocol != appr.protocol
+        ):
+            continue
         if appr.host_port in forbidden:
             continue
         approved_ports.append(
@@ -589,7 +595,6 @@ def _run_deployment_worker(
             dep.status = DeploymentStatus.RUNNING.value
             dep.started_at = _utcnow()
             app_row.actual_state = AppActualState.DEPLOYING.value
-            app_row.active_deployment_id = deployment_id
             app_row.updated_at = _utcnow()
             db.commit()
 
@@ -893,12 +898,57 @@ def dispatch_deployment(
     except MissingRequiredSecretsError as exc:
         raise HubAPIError(ErrorCode.MANIFEST_VALIDATION_FAILED, str(exc)) from exc
 
+    if app_row.source_type == "oci" and source_ref_override is not None:
+        raise HubAPIError(
+            ErrorCode.MANIFEST_VALIDATION_FAILED,
+            "source_ref override is not supported for digest-pinned OCI applications.",
+        )
+
     rollback_target: RollbackTarget | None = None
     rollback_of_id: str | None = None
+    pinned_image_tags: dict[str, str] | None = None
     effective_source_ref = source_ref_override or app_row.source_ref
     pinned_rev: str | None = app_row.source_ref if app_row.source_type == "oci" else None
 
-    if action == "rollback":
+    if action in ("start", "restart"):
+        prior_dep: Deployment | None = None
+        if app_row.active_deployment_id:
+            candidate = db.get(Deployment, app_row.active_deployment_id)
+            if (
+                candidate is not None
+                and candidate.app_row_id == app_row.id
+                and candidate.status == DeploymentStatus.SUCCEEDED.value
+            ):
+                prior_dep = candidate
+        if prior_dep is None:
+            prior_dep = db.scalars(
+                select(Deployment)
+                .where(
+                    Deployment.app_row_id == app_row.id,
+                    Deployment.status == DeploymentStatus.SUCCEEDED.value,
+                )
+                .order_by(Deployment.created_at.desc(), Deployment.id.desc())
+            ).first()
+        if prior_dep is None or not prior_dep.source_revision:
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                "No prior succeeded deployment available to start/restart; run deploy first.",
+            )
+        try:
+            prior_tags = json.loads(prior_dep.image_tags_json)
+        except Exception as exc:
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                "No prior succeeded deployment available to start/restart; run deploy first.",
+            ) from exc
+        if not isinstance(prior_tags, dict) or not prior_tags:
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                "No prior succeeded deployment available to start/restart; run deploy first.",
+            )
+        pinned_rev = prior_dep.source_revision
+        pinned_image_tags = prior_tags
+    elif action == "rollback":
         if not target_deployment_id:
             raise HubAPIError(ErrorCode.INVALID_REQUEST, "target_deployment_id is required.")
         target_dep = db.get(Deployment, target_deployment_id)
@@ -996,6 +1046,7 @@ def dispatch_deployment(
         compose_yaml=app_row.compose_yaml,
         effective_config=eff_cfg,
         rollback_target=rollback_target,
+        pinned_image_tags=pinned_image_tags,
         health_wait_timeout_s=settings.deploy_health_timeout_max_s,
         health_poll_interval_s=2,
         retain_image_tags=settings.retained_image_tags,
