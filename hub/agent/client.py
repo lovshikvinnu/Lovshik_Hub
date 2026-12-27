@@ -19,8 +19,11 @@ from hub.agent.protocol import (
     AgentOp,
     AgentRequest,
     AgentResponse,
+    DeployStackParams,
     InspectStackParams,
     ProtocolError,
+    PurgeStackParams,
+    StopStackParams,
     read_frame,
     write_frame,
 )
@@ -256,6 +259,70 @@ class AgentClient:
                 app_id=params.app_id,
             ),
             op=AgentOp.INSPECT_STACK.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def deploy_stack(
+        self,
+        params: DeployStackParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 600.0,
+    ) -> dict[str, Any]:
+        """Execute deploy, start, restart, or rollback for a managed application."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(
+                actor_id=actor_id,
+                app_id=params.app_id,
+                deployment_id=params.deployment_id,
+            ),
+            op=AgentOp.DEPLOY_STACK.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def stop_stack(
+        self,
+        params: StopStackParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 60.0,
+    ) -> dict[str, Any]:
+        """Non-destructively stop a managed application without removing volumes."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(
+                actor_id=actor_id,
+                app_id=params.app_id,
+            ),
+            op=AgentOp.STOP_STACK.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def purge_stack(
+        self,
+        params: PurgeStackParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 120.0,
+    ) -> dict[str, Any]:
+        """Destructively purge labeled resources for a managed application."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(
+                actor_id=actor_id,
+                app_id=params.app_id,
+            ),
+            op=AgentOp.PURGE_STACK.value,
             timeout_seconds=timeout_seconds,
             params=params.model_dump(mode="json", exclude_none=True),
         )

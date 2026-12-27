@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
+import ipaddress
 import json
 import math
 import re
@@ -22,9 +23,14 @@ MAX_REQUEST_BYTES = 1_048_576  # 1 MiB
 MAX_RESPONSE_BYTES = 4_194_304  # 4 MiB
 FRAME_HEADER_STRUCT = struct.Struct("!I")
 
-_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_OP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-_APP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$")
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_OP_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+_APP_ID_RE = re.compile(r"[a-z][a-z0-9-]{1,30}[a-z0-9]")
+_GIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_OCI_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+_SERVICE_NAME_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
+_LOG_SIZE_RE = re.compile(r"[1-9][0-9]*[kmgKMG]?")
+_LOG_FILE_RE = re.compile(r"[1-9][0-9]*")
 
 REDACTED_VALUE = "[REDACTED]"
 UNSUPPORTED_VALUE = "[UNSUPPORTED]"
@@ -132,7 +138,7 @@ _SENSITIVE_VALUE_PATTERNS = (
 
 def is_valid_request_id(value: object) -> bool:
     """Return True if ``value`` is a safe, NUL-free request ID matching the protocol pattern."""
-    return isinstance(value, str) and "\x00" not in value and bool(_REQUEST_ID_RE.match(value))
+    return isinstance(value, str) and "\x00" not in value and bool(_REQUEST_ID_RE.fullmatch(value))
 
 
 def _normalize_key(key: str) -> str:
@@ -436,7 +442,7 @@ class InspectStackParams(BaseModel):
     def _validate_app_id(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.match(value):
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
             raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
         return value
 
@@ -475,7 +481,7 @@ class AgentRequest(BaseModel):
     @field_validator("op")
     @classmethod
     def _validate_op(cls, value: str) -> str:
-        if not isinstance(value, str) or "\x00" in value or not _OP_NAME_RE.match(value):
+        if not isinstance(value, str) or "\x00" in value or not _OP_NAME_RE.fullmatch(value):
             raise ValueError("op must be a non-empty bounded identifier.")
         return value
 
@@ -560,3 +566,294 @@ class AgentResponse(BaseModel):
                     "ok=False responses must include error and omit result."
                 )
         return self
+
+
+def _validate_strict_positive_float(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a finite positive number.")
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise ValueError(f"{field_name} must be a finite positive number.")
+    return parsed
+
+
+def _validate_strict_int_range(value: Any, field_name: str, *, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < lo or value > hi:
+        raise ValueError(f"{field_name} must be an integer between {lo} and {hi}.")
+    return value
+
+
+class SourceSpec(BaseModel):
+    """Immutable application source coordinates for execution-agent checkouts/pulls."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: Literal["git", "oci"]
+    source_url: str
+    source_ref: str
+    pinned_revision: str | None = None
+
+    @field_validator("source_url", "source_ref")
+    @classmethod
+    def _reject_empty_or_nul(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            raise ValueError("Source field must be a non-empty string without NUL bytes.")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _validate_revision_format(self) -> SourceSpec:
+        if len(self.source_url) > 512 or len(self.source_ref) > 128:
+            raise ValueError("Source URL or ref exceeds maximum permitted length.")
+        if self.type == "git" and self.source_ref.startswith("-"):
+            raise ValueError("Git source_ref must not start with '-'.")
+        if self.pinned_revision is not None:
+            if self.type == "git":
+                if not _GIT_SHA_RE.fullmatch(self.pinned_revision):
+                    raise ValueError("Git pinned_revision must be a 40-char lowercase hex SHA.")
+            else:
+                if not _OCI_DIGEST_RE.fullmatch(self.pinned_revision):
+                    raise ValueError("OCI pinned_revision must match sha256:<64 lowercase hex>.")
+        return self
+
+
+class EffectivePortBinding(BaseModel):
+    """Admin-approved host port binding projected into ``hub.override.yaml``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    port_name: str
+    service: str
+    container_port: int
+    host_port: int
+    protocol: Literal["tcp", "udp"]
+    host_bind_ip: str
+    bind_scope: Literal["loopback", "lan", "vpn", "all_interfaces"]
+
+    @field_validator("port_name", "service")
+    @classmethod
+    def _validate_identifiers(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _SERVICE_NAME_RE.fullmatch(value):
+            raise ValueError("Invalid port_name or service identifier.")
+        return value
+
+    @field_validator("container_port", mode="before")
+    @classmethod
+    def _validate_container_port(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "container_port", lo=1, hi=65535)
+
+    @field_validator("host_port", mode="before")
+    @classmethod
+    def _validate_host_port(cls, value: Any) -> int:
+        port = _validate_strict_int_range(value, "host_port", lo=1, hi=65535)
+        if port in (80, 443):
+            raise ValueError("host_port cannot be reserved ingress port 80 or 443.")
+        return port
+
+    @field_validator("host_bind_ip")
+    @classmethod
+    def _validate_ip(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("host_bind_ip must be a valid IP literal.")
+        cleaned = value.strip()
+        try:
+            addr = ipaddress.ip_address(cleaned)
+        except ValueError as exc:
+            raise ValueError("host_bind_ip must be a strict IPv4 or IPv6 literal.") from exc
+        return str(addr)
+
+
+class EffectiveConfig(BaseModel):
+    """Resolved 3-tier runtime configuration passed from Hub API to the agent."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    memory_mb: float
+    cpus: float
+    routing_enabled: bool = False
+    subdomain: str | None = None
+    internal_port: int
+    entrypoint_service: str
+    env_defaults: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    approved_ports: list[EffectivePortBinding] = Field(default_factory=list)
+    log_max_size: str = "10m"
+    log_max_file: str = "3"
+
+    @field_validator("memory_mb", mode="before")
+    @classmethod
+    def _validate_mem(cls, value: Any) -> float:
+        return _validate_strict_positive_float(value, "memory_mb")
+
+    @field_validator("cpus", mode="before")
+    @classmethod
+    def _validate_cpus(cls, value: Any) -> float:
+        return _validate_strict_positive_float(value, "cpus")
+
+    @field_validator("internal_port", mode="before")
+    @classmethod
+    def _validate_internal_port(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "internal_port", lo=1, hi=65535)
+
+    @field_validator("entrypoint_service")
+    @classmethod
+    def _validate_entrypoint(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _SERVICE_NAME_RE.fullmatch(value):
+            raise ValueError("Invalid entrypoint_service.")
+        return value
+
+    @field_validator("log_max_size")
+    @classmethod
+    def _validate_log_size(cls, value: str) -> str:
+        if not isinstance(value, str) or not _LOG_SIZE_RE.fullmatch(value):
+            raise ValueError("Invalid log_max_size.")
+        return value
+
+    @field_validator("log_max_file")
+    @classmethod
+    def _validate_log_file(cls, value: str) -> str:
+        if not isinstance(value, str) or not _LOG_FILE_RE.fullmatch(value):
+            raise ValueError("Invalid log_max_file.")
+        return value
+
+
+class RollbackTarget(BaseModel):
+    """Immutable provenance target required for ``action='rollback'``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_revision: str
+    image_tags: dict[str, str]
+
+    @field_validator("source_revision")
+    @classmethod
+    def _validate_source_rev(cls, value: str) -> str:
+        if not isinstance(value, str) or not (
+            _GIT_SHA_RE.fullmatch(value) or _OCI_DIGEST_RE.fullmatch(value)
+        ):
+            raise ValueError("source_revision must be a 40-hex Git SHA or sha256:<64-hex> digest.")
+        return value
+
+    @field_validator("image_tags")
+    @classmethod
+    def _validate_image_tags(cls, value: dict[str, str]) -> dict[str, str]:
+        if not value:
+            raise ValueError("image_tags must contain at least one service mapping.")
+        for svc, ref in value.items():
+            if not _SERVICE_NAME_RE.fullmatch(svc):
+                raise ValueError("Invalid service name in image_tags.")
+            if not isinstance(ref, str) or not ref.strip() or "\x00" in ref or any(ch.isspace() for ch in ref):
+                raise ValueError("Invalid image reference in image_tags.")
+        return value
+
+
+class DeployStackParams(BaseModel):
+    """Parameters for ``deploy_stack`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action: Literal["deploy", "start", "restart", "rollback"]
+    app_row_id: str
+    app_id: str
+    deployment_id: str
+    source: SourceSpec
+    manifest_yaml: str
+    compose_yaml: str
+    effective_config: EffectiveConfig
+    rollback_target: RollbackTarget | None = None
+    health_wait_timeout_s: int = 300
+    health_poll_interval_s: int = 2
+    retain_image_tags: int = 3
+
+    @field_validator("app_row_id", "deployment_id")
+    @classmethod
+    def _validate_uuids(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or "\x00" in value or len(value) > 36:
+            raise ValueError("app_row_id and deployment_id must be non-empty bounded IDs.")
+        return value.strip()
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+    @field_validator("manifest_yaml", "compose_yaml")
+    @classmethod
+    def _validate_yaml_payloads(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            raise ValueError("YAML payloads must be non-empty strings without NUL bytes.")
+        if len(value.encode("utf-8")) > MAX_REQUEST_BYTES // 2:
+            raise ValueError("YAML payload exceeds maximum allowed size.")
+        return value
+
+    @field_validator("health_wait_timeout_s", mode="before")
+    @classmethod
+    def _validate_health_timeout(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "health_wait_timeout_s", lo=10, hi=1800)
+
+    @field_validator("health_poll_interval_s", mode="before")
+    @classmethod
+    def _validate_health_poll(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "health_poll_interval_s", lo=2, hi=30)
+
+    @field_validator("retain_image_tags", mode="before")
+    @classmethod
+    def _validate_retain_tags(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "retain_image_tags", lo=1, hi=10)
+
+    @model_validator(mode="after")
+    def _validate_rollback_pairing(self) -> DeployStackParams:
+        if self.action == "rollback" and self.rollback_target is None:
+            raise ValueError("rollback_target is required when action is 'rollback'.")
+        if self.action != "rollback" and self.rollback_target is not None:
+            raise ValueError("rollback_target is only permitted when action is 'rollback'.")
+        return self
+
+
+class StopStackParams(BaseModel):
+    """Parameters for non-destructive ``stop_stack`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_row_id: str
+    app_id: str
+
+    @field_validator("app_row_id")
+    @classmethod
+    def _validate_app_row_id(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or "\x00" in value or len(value) > 36:
+            raise ValueError("app_row_id must be a non-empty bounded ID.")
+        return value.strip()
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+
+class PurgeStackParams(BaseModel):
+    """Parameters for destructive ``purge_stack`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_row_id: str
+    app_id: str
+    remove_volumes: Literal[True] = True
+    remove_images: bool = False
+    remove_project_dir: bool = False
+
+    @field_validator("app_row_id")
+    @classmethod
+    def _validate_app_row_id(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or "\x00" in value or len(value) > 36:
+            raise ValueError("app_row_id must be a non-empty bounded ID.")
+        return value.strip()
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value

@@ -23,7 +23,9 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from hub.agent.compose import ComposeExecutionError, ComposePolicyError, StackLockError
 from hub.agent.docker_inspect import DockerInspector, DockerUnavailableError
+from hub.agent.git_source import GitSourceError
 from hub.agent.protocol import (
     MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES,
@@ -32,13 +34,17 @@ from hub.agent.protocol import (
     AgentOp,
     AgentRequest,
     AgentResponse,
+    DeployStackParams,
     InspectStackParams,
     PingParams,
     ProtocolError,
+    PurgeStackParams,
+    StopStackParams,
     is_valid_request_id,
     read_frame,
     write_frame,
 )
+from hub.agent.secrets_provider import MissingRequiredSecretsError
 from hub.config.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -190,9 +196,11 @@ class AgentServer:
         self,
         config: AgentServerConfig,
         inspector: DockerInspector | Any | None = None,
+        stack_manager: Any | None = None,
     ) -> None:
         self.config = config
         self._inspector = DockerInspector() if inspector is None else inspector
+        self._stack_manager = stack_manager
         self._lock_fd: int | None = None
         self._listen_sock: socket.socket | None = None
         self._socket_identity: tuple[int, int] | None = None
@@ -435,6 +443,75 @@ class AgentServer:
                     result=result,
                 )
 
+            if request.op == AgentOp.DEPLOY_STACK.value and self._stack_manager is not None:
+                try:
+                    deploy_params = DeployStackParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for deploy_stack.",
+                        ),
+                    )
+                result = self._stack_manager.deploy_stack(deploy_params)
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.STOP_STACK.value and self._stack_manager is not None:
+                try:
+                    stop_params = StopStackParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for stop_stack.",
+                        ),
+                    )
+                result = self._stack_manager.stop_stack(stop_params)
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.PURGE_STACK.value and self._stack_manager is not None:
+                try:
+                    purge_params = PurgeStackParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for purge_stack.",
+                        ),
+                    )
+                result = self._stack_manager.purge_stack(purge_params)
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
             return AgentResponse(
                 request_id=request.request_id,
                 ok=False,
@@ -444,6 +521,68 @@ class AgentServer:
                     phase="preflight",
                     retryable=False,
                     message=f"Operation is not supported: {request.op}",
+                ),
+            )
+        except MissingRequiredSecretsError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.MISSING_REQUIRED_SECRETS,
+                    phase="secrets",
+                    retryable=False,
+                    message=str(exc),
+                    details={"missing_keys": list(exc.missing_keys)},
+                ),
+            )
+        except GitSourceError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.GIT_FAILED,
+                    phase="source",
+                    retryable=False,
+                    message=str(exc),
+                ),
+            )
+        except ComposePolicyError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=exc.code,
+                    phase=exc.phase,
+                    retryable=False,
+                    message=str(exc),
+                ),
+            )
+        except StackLockError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.LOCK_HELD,
+                    phase="preflight",
+                    retryable=True,
+                    message=str(exc),
+                ),
+            )
+        except ComposeExecutionError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=exc.code,
+                    phase=exc.phase,
+                    retryable=exc.retryable,
+                    message=str(exc),
+                    details=exc.details,
                 ),
             )
         except DockerUnavailableError:

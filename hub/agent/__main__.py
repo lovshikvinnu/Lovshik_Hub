@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 
+from hub.agent.compose import StackManager
 from hub.agent.docker_inspect import DockerInspector
 from hub.agent.server import AgentServer, AgentServerConfig, install_signal_handlers
 from hub.config.settings import Settings
@@ -20,7 +21,18 @@ def main() -> None:
     )
     settings = Settings.from_env()
     config = AgentServerConfig.from_settings(settings)
-    server = AgentServer(config=config, inspector=DockerInspector())
+    inspector = DockerInspector()
+    stack_manager = StackManager(
+        projects_root=settings.projects_root,
+        agent_runtime_dir=settings.agent_runtime_dir,
+        git_keys_dir=settings.git_keys_dir,
+        inspector=inspector,
+    )
+    server = AgentServer(
+        config=config,
+        inspector=inspector,
+        stack_manager=stack_manager,
+    )
     install_signal_handlers(server)
     server.serve_forever()
 
