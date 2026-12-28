@@ -131,3 +131,57 @@ def test_backup_semaphore_isolation_and_all_7_client_rpcs(tmp_path: Path) -> Non
         mgr.release.set()
         server.request_stop()
         thread.join(timeout=3.0)
+
+
+def test_agent_client_allows_long_backup_socket_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket as _socket
+
+    from hub.agent.protocol import AgentOp, AgentRequest, AgentResponse
+
+    sock_dir = tmp_path / "sock_t"
+    sock_dir.mkdir(mode=0o700)
+    sock_path = sock_dir / "agent.sock"
+    cfg = AgentServerConfig(
+        socket_path=sock_path,
+        runtime_dir=tmp_path / "runtime_t",
+        env="development",
+        allowed_peer_uids=frozenset({os.getuid()}),
+    )
+    server = AgentServer(cfg, inspector=_FakeInspector(), backup_manager=_FakeBackupManager())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for _ in range(50):
+            if sock_path.exists():
+                break
+            time.sleep(0.02)
+
+        timeouts_seen: list[float | None] = []
+        orig_socket = _socket.socket
+
+        class _RecordingSocket(orig_socket):  # type: ignore[misc,valid-type]
+            def settimeout(self, value: float | None) -> None:
+                timeouts_seen.append(value)
+                super().settimeout(value)
+
+        monkeypatch.setattr("hub.agent.client.socket.socket", _RecordingSocket)
+
+        client = AgentClient(sock_path)
+        req = AgentRequest(
+            request_id="long-1",
+            op=AgentOp.CHECK_BACKUP_REPO.value,
+            timeout_seconds=1800.0,
+            params={},
+        )
+        res = client.call(req)
+        assert res["ok"] is True
+        assert 1802.0 in timeouts_seen
+        assert 610.0 not in timeouts_seen
+
+        # Non-backup op still rejected above 600.0s by AgentRequest.
+        with pytest.raises(ValidationError):
+            AgentRequest(request_id="bad-t", op=AgentOp.PING.value, timeout_seconds=601.0)
+        del AgentResponse
+    finally:
+        server.request_stop()
+        thread.join(timeout=3.0)

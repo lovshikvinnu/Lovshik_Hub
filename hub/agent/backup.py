@@ -8,7 +8,7 @@ Plane-separation rule:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 import hashlib
 import io
@@ -19,6 +19,7 @@ from pathlib import Path
 import posixpath
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import tarfile
@@ -50,6 +51,9 @@ _VERSION_RE = re.compile(r"restic\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", re.IGNORECAS
 _MAX_TAR_ENTRIES = 200_000
 _MAX_TAR_TOTAL_BYTES = 100 * 1024 * 1024 * 1024  # 100 GiB sanity ceiling
 _MAX_BACKUP_TAGS = 16
+_MAX_RESTIC_STDOUT_BYTES = 2 * 1024 * 1024  # 2 MiB
+_MAX_RESTIC_STDERR_BYTES = 65_536  # 64 KiB
+_STREAM_CHUNK_BYTES = 65_536
 _VERSION_TIMEOUT_S = 5
 _STATUS_TIMEOUT_S = 10
 
@@ -359,33 +363,240 @@ def _docker_socket_raw_stream(sock_obj: Any) -> Any:
     return getattr(sock_obj, "_sock", sock_obj)
 
 
-def _iter_tar_bytes_from_docker_stream(raw_stream: Any, *, chunk_size: int = 65_536):
-    """Yield raw bytes from a non-multiplexed Docker attach stream."""
-    while True:
-        chunk = raw_stream.recv(chunk_size) if hasattr(raw_stream, "recv") else raw_stream.read(chunk_size)
+def _safe_shutdown_write(raw_sock: Any) -> None:
+    """Send TCP/Unix write-half EOF so ``tar -xf -`` terminates cleanly."""
+    shutdown_fn = getattr(raw_sock, "shutdown", None)
+    if callable(shutdown_fn):
+        try:
+            shutdown_fn(socket.SHUT_WR)
+        except (OSError, AttributeError):
+            pass
+
+
+def _read_stream_chunk(raw_stream: Any, chunk_size: int) -> bytes:
+    chunk = raw_stream.recv(chunk_size) if hasattr(raw_stream, "recv") else raw_stream.read(chunk_size)
+    if not chunk:
+        return b""
+    return bytes(chunk)
+
+
+def _read_exact_bytes(raw_stream: Any, count: int, pending: bytearray) -> bytes:
+    while len(pending) < count:
+        chunk = _read_stream_chunk(raw_stream, max(count - len(pending), 1))
         if not chunk:
             break
-        yield chunk
+        pending.extend(chunk)
+    take = min(count, len(pending))
+    out = bytes(pending[:take])
+    del pending[:take]
+    return out
 
 
-def _demux_docker_raw_frames(raw_bytes: bytes) -> bytes:
-    """Strip Docker 8-byte multiplexed stream headers if present, else return raw bytes."""
-    if len(raw_bytes) >= 8 and raw_bytes[0] in (1, 2) and raw_bytes[1:4] == b"\x00\x00\x00":
-        out = bytearray()
-        pos = 0
-        while pos + 8 <= len(raw_bytes):
-            stype = raw_bytes[pos]
-            if stype not in (0, 1, 2) or raw_bytes[pos + 1 : pos + 4] != b"\x00\x00\x00":
-                return raw_bytes
-            size = int.from_bytes(raw_bytes[pos + 4 : pos + 8], "big")
-            end = pos + 8 + size
-            if end > len(raw_bytes):
-                return raw_bytes
+def iter_demuxed_docker_stream(raw_stream: Any, *, chunk_size: int = _STREAM_CHUNK_BYTES) -> Iterator[bytes]:
+    """Yield stdout payload bytes from either a multiplexed Docker stream or a raw stream.
+
+    Docker non-TTY attach streams frame each packet with an 8-byte header:
+    ``[stream_type, 0, 0, 0, size_be32]``. When the first 8 bytes match a valid
+    frame header (``stream_type`` in ``{0, 1, 2}``), every frame is demuxed across
+    arbitrary chunk boundaries until EOF: ``stream_type == 1`` bytes are yielded and
+    ``stream_type`` ``0``/``2`` bytes are safely drained and discarded.
+    Otherwise, the peeked bytes and the rest of the stream are yielded untouched.
+    """
+    pending = bytearray()
+    header = _read_exact_bytes(raw_stream, 8, pending)
+    if not header:
+        return
+
+    is_multiplexed = (
+        len(header) == 8
+        and header[0] in (0, 1, 2)
+        and header[1:4] == b"\x00\x00\x00"
+    )
+    if not is_multiplexed:
+        yield header
+        if pending:
+            yield bytes(pending)
+            pending.clear()
+        while True:
+            chunk = _read_stream_chunk(raw_stream, chunk_size)
+            if not chunk:
+                break
+            yield chunk
+        return
+
+    cur_header = header
+    while True:
+        stype = cur_header[0]
+        if stype not in (0, 1, 2) or cur_header[1:4] != b"\x00\x00\x00":
+            raise BackupError(
+                "Invalid Docker multiplexed stream frame header.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase="backup",
+            )
+        remaining = int.from_bytes(cur_header[4:8], "big")
+        while remaining > 0:
+            to_read = min(remaining, chunk_size)
+            if pending:
+                take = min(to_read, len(pending))
+                chunk = bytes(pending[:take])
+                del pending[:take]
+            else:
+                chunk = _read_stream_chunk(raw_stream, to_read)
+            if not chunk:
+                raise BackupError(
+                    "Truncated Docker multiplexed stream frame payload.",
+                    code=AgentErrorCode.INTERNAL_ERROR,
+                    phase="backup",
+                )
+            remaining -= len(chunk)
             if stype == 1:
-                out.extend(raw_bytes[pos + 8 : end])
-            pos = end
-        return bytes(out)
-    return raw_bytes
+                yield chunk
+
+        next_header = _read_exact_bytes(raw_stream, 8, pending)
+        if not next_header:
+            break
+        if len(next_header) < 8:
+            raise BackupError(
+                "Truncated Docker multiplexed stream frame header.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase="backup",
+            )
+        cur_header = next_header
+
+
+def _drain_pipe_bounded(pipe: Any, dest: bytearray, max_bytes: int) -> None:
+    """Drain a subprocess binary pipe to EOF while capping retained bytes."""
+    if pipe is None:
+        return
+    try:
+        while True:
+            chunk = pipe.read(_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            remaining = max_bytes - len(dest)
+            if remaining > 0:
+                dest.extend(chunk[:remaining])
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+
+def _stream_into_subprocess_popen(
+    argv: list[str],
+    *,
+    env: dict[str, str],
+    raw_stream: Any,
+    timeout_s: int,
+    stdout_cap: int = _MAX_RESTIC_STDOUT_BYTES,
+    stderr_cap: int = _MAX_RESTIC_STDERR_BYTES,
+    close_stream: Callable[[], None] | None = None,
+    phase: str = "backup",
+) -> tuple[int, bytes, bytes]:
+    """Stream demuxed Docker stdout into ``argv`` stdin with concurrent stdout/stderr draining."""
+    proc_obj = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+        env=env,
+    )
+    out_buf = bytearray()
+    err_buf = bytearray()
+    stdout_thread = threading.Thread(
+        target=_drain_pipe_bounded,
+        args=(proc_obj.stdout, out_buf, stdout_cap),
+        daemon=True,
+    )
+    stderr_thread = threading.Thread(
+        target=_drain_pipe_bounded,
+        args=(proc_obj.stderr, err_buf, stderr_cap),
+        daemon=True,
+    )
+    stdout_thread.start()
+    stderr_thread.start()
+
+    stream_failed = False
+    try:
+        assert proc_obj.stdin is not None
+        for data in iter_demuxed_docker_stream(raw_stream):
+            if not data:
+                continue
+            try:
+                proc_obj.stdin.write(data)
+            except (BrokenPipeError, OSError):
+                break
+    except BaseException:
+        stream_failed = True
+        raise
+    finally:
+        if proc_obj.stdin is not None:
+            try:
+                proc_obj.stdin.close()
+            except OSError:
+                pass
+        if close_stream is not None:
+            try:
+                close_stream()
+            except Exception:
+                pass
+        if stream_failed:
+            try:
+                proc_obj.kill()
+            except OSError:
+                pass
+            try:
+                proc_obj.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            stdout_thread.join(timeout=2.0)
+            stderr_thread.join(timeout=2.0)
+
+    try:
+        rc = proc_obj.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            proc_obj.kill()
+        except OSError:
+            pass
+        try:
+            proc_obj.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        stdout_thread.join(timeout=2.0)
+        stderr_thread.join(timeout=2.0)
+        raise BackupError(
+            "Streaming restic subprocess timed out.",
+            code=AgentErrorCode.INTERNAL_ERROR,
+            phase=phase,
+            retryable=True,
+        ) from exc
+
+    stdout_thread.join(timeout=5.0)
+    stderr_thread.join(timeout=5.0)
+    return rc, bytes(out_buf), bytes(err_buf)
+
+
+def _kill_and_wait(proc_obj: subprocess.Popen[bytes], stderr_thread: threading.Thread | None = None) -> None:
+    try:
+        proc_obj.kill()
+    except OSError:
+        pass
+    try:
+        proc_obj.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if proc_obj.stdout is not None:
+        try:
+            proc_obj.stdout.close()
+        except Exception:
+            pass
+    if stderr_thread is not None:
+        stderr_thread.join(timeout=2.0)
 
 
 @dataclass(frozen=True)
@@ -928,6 +1139,8 @@ class BackupManager:
             labels.append(f"staged/{req_name}")
 
         # Allowlisted config/ targets: config/caddy/ (excluding staging/) + config/secrets/*.enc.yaml.
+        if os.path.lexists(self._config_dir):
+            _check_no_symlink_components(self._config_dir)
         caddy_dir = self._config_dir / "caddy"
         if os.path.lexists(caddy_dir) and stat.S_ISDIR(os.lstat(caddy_dir).st_mode):
             caddy_staging = caddy_dir / "staging"
@@ -1132,33 +1345,16 @@ class BackupManager:
                 helper.start()
                 raw_stream = _docker_socket_raw_stream(sock)
                 if self._runner is _default_subprocess_runner:
-                    # Stream directly from Docker helper stdout into restic stdin (zero disk/RAM copy).
-                    proc_obj = subprocess.Popen(
+                    # Stream directly from Docker helper stdout into restic stdin with concurrent
+                    # stdout/stderr pipe draining to prevent deadlocks (zero disk/RAM copy).
+                    restic_rc, r_stdout, _r_stderr = _stream_into_subprocess_popen(
                         restic_argv,
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        shell=False,
                         env=env,
+                        raw_stream=raw_stream,
+                        timeout_s=self._cmd_timeout_s,
+                        close_stream=lambda: sock.close(),
+                        phase="backup",
                     )
-                    assert proc_obj.stdin is not None
-                    try:
-                        first = True
-                        for chunk in _iter_tar_bytes_from_docker_stream(raw_stream):
-                            data = _demux_docker_raw_frames(chunk) if first else chunk
-                            first = False
-                            if data:
-                                proc_obj.stdin.write(data)
-                        proc_obj.stdin.close()
-                    except BrokenPipeError:
-                        pass
-                    finally:
-                        try:
-                            sock.close()
-                        except Exception:
-                            pass
-                    r_stdout, r_stderr = proc_obj.communicate(timeout=self._cmd_timeout_s)
-                    restic_rc = proc_obj.returncode
                     wait_res = helper.wait(timeout=min(self._cmd_timeout_s, 300))
                     helper_rc = wait_res.get("StatusCode", 1) if isinstance(wait_res, dict) else 1
                     if helper_rc != 0:
@@ -1168,7 +1364,6 @@ class BackupManager:
                             phase="backup",
                         )
                     if restic_rc != 0:
-                        del r_stderr
                         raise BackupError(
                             "Layer 2 restic stdin backup failed.",
                             code=AgentErrorCode.INTERNAL_ERROR,
@@ -1177,12 +1372,14 @@ class BackupManager:
                     restic_stdout: bytes | str = r_stdout
                 else:
                     tar_buf = io.BytesIO()
-                    for chunk in _iter_tar_bytes_from_docker_stream(raw_stream):
-                        tar_buf.write(chunk)
                     try:
-                        sock.close()
-                    except Exception:
-                        pass
+                        for chunk in iter_demuxed_docker_stream(raw_stream):
+                            tar_buf.write(chunk)
+                    finally:
+                        try:
+                            sock.close()
+                        except Exception:
+                            pass
                     wait_res = helper.wait(timeout=min(self._cmd_timeout_s, 300))
                     helper_rc = wait_res.get("StatusCode", 1) if isinstance(wait_res, dict) else 1
                     if helper_rc != 0:
@@ -1191,7 +1388,7 @@ class BackupManager:
                             code=AgentErrorCode.INTERNAL_ERROR,
                             phase="backup",
                         )
-                    tar_bytes = _demux_docker_raw_frames(tar_buf.getvalue())
+                    tar_bytes = tar_buf.getvalue()
                     proc = self._runner(
                         restic_argv,
                         env=env,
@@ -1450,6 +1647,7 @@ class BackupManager:
         if target_layer == "layer1":
             _check_no_symlink_components(self._restore_drill_dir)
             os.makedirs(self._restore_drill_dir, mode=self._dir_mode, exist_ok=True)
+            os.chmod(self._restore_drill_dir, self._dir_mode)
             rel_name = restore_job_id if mode == "drill" else f"stage-{restore_job_id}"
             target_dir = self._restore_drill_dir / rel_name
             os.makedirs(target_dir, mode=self._dir_mode, exist_ok=False)
@@ -1500,29 +1698,84 @@ class BackupManager:
                 )
 
             dump_argv = [self._restic_binary, "dump", snapshot_id, f"volumes/{app_id}.tar"]
-            try:
-                dump_proc = self._runner(dump_argv, env=env, timeout_s=self._cmd_timeout_s)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise BackupError(
-                    "Layer 2 restic dump failed or timed out.",
-                    code=AgentErrorCode.INTERNAL_ERROR,
-                    phase="restore",
-                ) from exc
-            if getattr(dump_proc, "returncode", 1) != 0:
-                raise BackupError(
-                    "Layer 2 restic dump command failed.",
-                    code=AgentErrorCode.INTERNAL_ERROR,
-                    phase="restore",
-                )
-            tar_bytes = getattr(dump_proc, "stdout", b"")
-            if not isinstance(tar_bytes, (bytes, bytearray)):
-                tar_bytes = b""
+            use_streaming_dump = self._runner is _default_subprocess_runner
+            tar_bytes = b""
 
             # Pass 1: validate entire archive stream BEFORE mutating any volume!
-            files_count, total_bytes = validate_tar_stream(
-                io.BytesIO(tar_bytes),
-                allowed_top_levels=allowed_vols,
-            )
+            if use_streaming_dump:
+                try:
+                    dump_proc = subprocess.Popen(
+                        dump_argv,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        stdin=subprocess.DEVNULL,
+                        shell=False,
+                        env=env,
+                    )
+                except OSError as exc:
+                    raise BackupError(
+                        "Layer 2 restic dump failed to start.",
+                        code=AgentErrorCode.INTERNAL_ERROR,
+                        phase="restore",
+                    ) from exc
+                err_buf = bytearray()
+                err_thread = threading.Thread(
+                    target=_drain_pipe_bounded,
+                    args=(dump_proc.stderr, err_buf, _MAX_RESTIC_STDERR_BYTES),
+                    daemon=True,
+                )
+                err_thread.start()
+                try:
+                    files_count, total_bytes = validate_tar_stream(
+                        dump_proc.stdout,
+                        allowed_top_levels=allowed_vols,
+                    )
+                except BaseException:
+                    _kill_and_wait(dump_proc, err_thread)
+                    raise
+                if dump_proc.stdout is not None:
+                    try:
+                        dump_proc.stdout.close()
+                    except Exception:
+                        pass
+                try:
+                    dump_rc = dump_proc.wait(timeout=self._cmd_timeout_s)
+                except subprocess.TimeoutExpired as exc:
+                    _kill_and_wait(dump_proc, err_thread)
+                    raise BackupError(
+                        "Layer 2 restic dump timed out during validation.",
+                        code=AgentErrorCode.INTERNAL_ERROR,
+                        phase="restore",
+                    ) from exc
+                err_thread.join(timeout=5.0)
+                if dump_rc != 0:
+                    raise BackupError(
+                        "Layer 2 restic dump command failed.",
+                        code=AgentErrorCode.INTERNAL_ERROR,
+                        phase="restore",
+                    )
+            else:
+                try:
+                    dump_proc_res = self._runner(dump_argv, env=env, timeout_s=self._cmd_timeout_s)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    raise BackupError(
+                        "Layer 2 restic dump failed or timed out.",
+                        code=AgentErrorCode.INTERNAL_ERROR,
+                        phase="restore",
+                    ) from exc
+                if getattr(dump_proc_res, "returncode", 1) != 0:
+                    raise BackupError(
+                        "Layer 2 restic dump command failed.",
+                        code=AgentErrorCode.INTERNAL_ERROR,
+                        phase="restore",
+                    )
+                raw_out = getattr(dump_proc_res, "stdout", b"")
+                tar_bytes = bytes(raw_out) if isinstance(raw_out, (bytes, bytearray)) else b""
+                files_count, total_bytes = validate_tar_stream(
+                    io.BytesIO(tar_bytes),
+                    allowed_top_levels=allowed_vols,
+                )
+
             sorted_vols = sorted(allowed_vols)
             if mode == "drill":
                 return {
@@ -1605,22 +1858,103 @@ class BackupManager:
                 sock = extract_helper.attach_socket(params={"stdin": 1, "stream": 1})
                 extract_helper.start()
                 raw_sock = _docker_socket_raw_stream(sock)
-                if hasattr(raw_sock, "sendall"):
-                    raw_sock.sendall(tar_bytes)
+                if use_streaming_dump:
+                    dump_proc2: subprocess.Popen[bytes] | None = None
+                    err_thread2: threading.Thread | None = None
+                    dump2_rc = 1
+                    try:
+                        dump_proc2 = subprocess.Popen(
+                            dump_argv,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL,
+                            shell=False,
+                            env=env,
+                        )
+                        err_buf2 = bytearray()
+                        err_thread2 = threading.Thread(
+                            target=_drain_pipe_bounded,
+                            args=(dump_proc2.stderr, err_buf2, _MAX_RESTIC_STDERR_BYTES),
+                            daemon=True,
+                        )
+                        err_thread2.start()
+                        assert dump_proc2.stdout is not None
+                        while True:
+                            chunk = dump_proc2.stdout.read(_STREAM_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            try:
+                                if hasattr(raw_sock, "sendall"):
+                                    raw_sock.sendall(chunk)
+                                else:
+                                    raw_sock.write(chunk)
+                            except BrokenPipeError:
+                                break
+                    except BaseException:
+                        _safe_shutdown_write(raw_sock)
+                        try:
+                            sock.close()
+                        except Exception:
+                            pass
+                        if dump_proc2 is not None:
+                            _kill_and_wait(dump_proc2, err_thread2)
+                        raise
+                    finally:
+                        _safe_shutdown_write(raw_sock)
+                        try:
+                            sock.close()
+                        except Exception:
+                            pass
+                    if dump_proc2.stdout is not None:
+                        try:
+                            dump_proc2.stdout.close()
+                        except Exception:
+                            pass
+                    try:
+                        dump2_rc = dump_proc2.wait(timeout=self._cmd_timeout_s)
+                    except subprocess.TimeoutExpired as exc:
+                        _kill_and_wait(dump_proc2, err_thread2)
+                        raise BackupError(
+                            "Layer 2 restic dump timed out during live restore.",
+                            code=AgentErrorCode.INTERNAL_ERROR,
+                            phase="restore",
+                        ) from exc
+                    if err_thread2 is not None:
+                        err_thread2.join(timeout=5.0)
+                    w_ext = extract_helper.wait(timeout=min(self._cmd_timeout_s, 300))
+                    ext_rc = w_ext.get("StatusCode", 1) if isinstance(w_ext, dict) else 1
+                    if dump2_rc != 0:
+                        raise BackupError(
+                            "Layer 2 restic dump command failed during live restore.",
+                            code=AgentErrorCode.INTERNAL_ERROR,
+                            phase="restore",
+                        )
+                    if ext_rc != 0:
+                        raise BackupError(
+                            "Ephemeral restore helper failed during archive extraction.",
+                            code=AgentErrorCode.INTERNAL_ERROR,
+                            phase="restore",
+                        )
                 else:
-                    raw_sock.write(tar_bytes)
-                try:
-                    sock.close()
-                except Exception:
-                    pass
-                w_ext = extract_helper.wait(timeout=min(self._cmd_timeout_s, 300))
-                ext_rc = w_ext.get("StatusCode", 1) if isinstance(w_ext, dict) else 1
-                if ext_rc != 0:
-                    raise BackupError(
-                        "Ephemeral restore helper failed during archive extraction.",
-                        code=AgentErrorCode.INTERNAL_ERROR,
-                        phase="restore",
-                    )
+                    try:
+                        if hasattr(raw_sock, "sendall"):
+                            raw_sock.sendall(tar_bytes)
+                        else:
+                            raw_sock.write(tar_bytes)
+                    finally:
+                        _safe_shutdown_write(raw_sock)
+                        try:
+                            sock.close()
+                        except Exception:
+                            pass
+                    w_ext = extract_helper.wait(timeout=min(self._cmd_timeout_s, 300))
+                    ext_rc = w_ext.get("StatusCode", 1) if isinstance(w_ext, dict) else 1
+                    if ext_rc != 0:
+                        raise BackupError(
+                            "Ephemeral restore helper failed during archive extraction.",
+                            code=AgentErrorCode.INTERNAL_ERROR,
+                            phase="restore",
+                        )
 
                 return {
                     "mode": "live",

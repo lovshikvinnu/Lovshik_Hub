@@ -201,7 +201,7 @@ class AgentClient:
                     detail="Unable to connect to execution agent.",
                 ) from exc
 
-            io_timeout = min(request.timeout_seconds + 2.0, 610.0)
+            io_timeout = min(request.timeout_seconds + 2.0, 7210.0)
             sock.settimeout(io_timeout)
             try:
                 write_frame(sock, request, max_bytes=MAX_REQUEST_BYTES)

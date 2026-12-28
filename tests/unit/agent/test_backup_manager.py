@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import subprocess
 import sys
@@ -21,6 +22,8 @@ from hub.agent.backup import (
     BackupError,
     BackupManager,
     LocalResticRepository,
+    _stream_into_subprocess_popen,
+    iter_demuxed_docker_stream,
     validate_tar_stream,
 )
 from hub.agent.docker_inspect import LABEL_APP_ID, LABEL_COMPOSE_SERVICE, LABEL_MANAGED
@@ -31,7 +34,7 @@ from hub.agent.secrets_provider import SopsUnavailableError
 
 def _make_pw_file(tmp_path: Path, name: str = "restic_pw", mode: int = 0o600, content: str = "SuperResticPass!99") -> Path:
     custody_dir = tmp_path / "custody"
-    custody_dir.mkdir(mode=0o700, exist_ok=True)
+    custody_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     pw = custody_dir / name
     pw.write_text(content, encoding="utf-8")
     os.chmod(pw, mode)
@@ -490,3 +493,342 @@ def test_backup_engine_plane_separation_fresh_interpreter() -> None:
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def _docker_frame(stream_type: int, payload: bytes) -> bytes:
+    return bytes([stream_type, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
+
+
+class _ChunkedRecvStream:
+    def __init__(self, data: bytes, chunk_sizes: list[int]) -> None:
+        self._data = data
+        self._pos = 0
+        self._sizes = chunk_sizes
+        self._idx = 0
+
+    def recv(self, n: int) -> bytes:
+        if self._pos >= len(self._data):
+            return b""
+        step = self._sizes[self._idx % len(self._sizes)]
+        self._idx += 1
+        take = min(n, step, len(self._data) - self._pos)
+        out = self._data[self._pos : self._pos + take]
+        self._pos += take
+        return out
+
+
+def test_iter_demuxed_docker_stream_split_frames_and_raw_passthrough() -> None:
+    tar_payload = _make_tar_bytes([("akira_data/a.txt", "reg", b"alpha-beta-gamma")])
+    part1 = tar_payload[:7]
+    part2 = tar_payload[7:19]
+    part3 = tar_payload[19:]
+    muxed = (
+        _docker_frame(2, b"warn: stderr-one\n")
+        + _docker_frame(1, part1)
+        + _docker_frame(2, b"warn: stderr-two\n")
+        + _docker_frame(1, part2)
+        + _docker_frame(0, b"ignored-stdin")
+        + _docker_frame(1, part3)
+    )
+    # Split across tiny 3-byte and 5-byte recv() boundaries.
+    stream = _ChunkedRecvStream(muxed, [3, 5])
+    out = b"".join(iter_demuxed_docker_stream(stream, chunk_size=7))
+    assert out == tar_payload
+    assert b"stderr" not in out
+
+    # Raw non-multiplexed stream passes through unchanged.
+    raw_stream = _ChunkedRecvStream(tar_payload, [3, 5])
+    raw_out = b"".join(iter_demuxed_docker_stream(raw_stream, chunk_size=11))
+    assert raw_out == tar_payload
+
+    # Truncated multiplexed payload fails loudly.
+    truncated = _docker_frame(1, b"hello")[:10]
+    with pytest.raises(BackupError) as exc_info:
+        b"".join(iter_demuxed_docker_stream(_ChunkedRecvStream(truncated, [3, 5])))
+    assert exc_info.value.code is AgentErrorCode.INTERNAL_ERROR
+
+
+def test_stream_into_subprocess_popen_no_deadlock_large_pipes() -> None:
+    tar_payload = _make_tar_bytes([("vol_a/big.bin", "reg", b"Z" * 16_384)])
+    muxed = _docker_frame(2, b"noise" * 200) + _docker_frame(1, tar_payload)
+    # Child emits >128 KiB stdout and >128 KiB stderr BEFORE reading all stdin.
+    script = (
+        "import sys; "
+        "sys.stdout.buffer.write(b'O' * (150 * 1024)); sys.stdout.buffer.flush(); "
+        "sys.stderr.buffer.write(b'E' * (150 * 1024)); sys.stderr.buffer.flush(); "
+        "data = sys.stdin.buffer.read(); "
+        "sys.stdout.buffer.write(f'LEN={len(data)}'.encode()); sys.stdout.buffer.flush()"
+    )
+    rc, stdout_b, stderr_b = _stream_into_subprocess_popen(
+        [sys.executable, "-c", script],
+        env={"PATH": os.environ.get("PATH", "")},
+        raw_stream=_ChunkedRecvStream(muxed, [5, 13, 64]),
+        timeout_s=15,
+    )
+    assert rc == 0
+    assert stdout_b.endswith(f"LEN={len(tar_payload)}".encode())
+    assert len(stdout_b) == 150 * 1024 + len(f"LEN={len(tar_payload)}")
+    assert len(stderr_b) == 65_536  # capped cleanly
+
+
+def test_streaming_layer2_live_restore_order_shutdown_and_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tar_payload = _make_tar_bytes([("akira_data/f.txt", "reg", b"restored-ok")])
+    events: list[str] = []
+    shutdown_calls: list[int] = []
+    removed_helpers: list[str] = []
+
+    class _FakeDumpProc:
+        def __init__(self, argv: list[str], **_kwargs: Any) -> None:
+            events.append("popen_dump")
+            self.argv = argv
+            self.stdout = io.BytesIO(tar_payload)
+            self.stderr = io.BytesIO(b"")
+            self.returncode = 0
+
+        def wait(self, timeout: int | None = None) -> int:
+            del timeout
+            events.append("dump_wait")
+            return 0
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+    class _FakeSock:
+        def __init__(self) -> None:
+            self.buf = bytearray()
+
+        def sendall(self, data: bytes) -> None:
+            self.buf.extend(data)
+
+        def shutdown(self, how: int) -> None:
+            shutdown_calls.append(how)
+            events.append("sock_shutdown_wr")
+
+        def close(self) -> None:
+            events.append("sock_close")
+
+    fake_sock = _FakeSock()
+
+    class _FakeHelper:
+        def __init__(self, kind: str, rc: int = 0) -> None:
+            self._kind = kind
+            self._rc = rc
+
+        def attach_socket(self, params: dict[str, Any]):
+            del params
+            events.append(f"{self._kind}_attach")
+            return fake_sock
+
+        def start(self) -> None:
+            events.append(f"{self._kind}_start")
+
+        def wait(self, timeout: int = 60):
+            del timeout
+            events.append(f"{self._kind}_wait")
+            return {"StatusCode": self._rc}
+
+        def remove(self, force: bool = False) -> None:
+            assert force is True
+            removed_helpers.append(self._kind)
+
+    extract_rc = [0]
+
+    class _FakeClient:
+        class _Vols:
+            def get(_s, _name: str):
+                return SimpleNamespace(
+                    attrs={
+                        "Driver": "local",
+                        "Labels": {LABEL_MANAGED: "true", LABEL_APP_ID: "akira"},
+                    }
+                )
+
+        class _Conts:
+            def list(_s, **_kwargs: Any):
+                return []
+
+            def create(_s, **kwargs: Any):
+                cmd = kwargs.get("command") or []
+                if cmd and cmd[0] == "find":
+                    events.append("clear_create")
+                    return _FakeHelper("clear", rc=0)
+                events.append("extract_create")
+                return _FakeHelper("extract", rc=extract_rc[0])
+
+        volumes = _Vols()
+        containers = _Conts()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("hub.agent.backup.subprocess.Popen", _FakeDumpProc)
+
+    # Use default subprocess_runner so streaming Popen path executes!
+    mgr, repo, _, _, _ = _make_manager(tmp_path, runner=None, docker_factory=lambda: _FakeClient())
+    repo.mkdir(mode=0o700)
+
+    res = mgr.restore_backup(
+        restore_job_id="live-1",
+        snapshot_id="abcdef12",
+        target_layer="layer2",
+        mode="live",
+        app_id="akira",
+        target_volumes=["akira_data"],
+    )
+    assert res["tar_validated"] is True
+    assert res["restored_volumes"] == ["akira_data"]
+    assert bytes(fake_sock.buf) == tar_payload
+    assert shutdown_calls == [socket.SHUT_WR]
+    assert events.index("dump_wait") < events.index("clear_create")
+    assert events.index("sock_shutdown_wr") < events.index("sock_close")
+    assert "clear" in removed_helpers and "extract" in removed_helpers
+
+    # Verify cleanup still runs when extract_helper exits non-zero.
+    removed_helpers.clear()
+    extract_rc[0] = 2
+    with pytest.raises(BackupError) as exc_info:
+        mgr.restore_backup(
+            restore_job_id="live-2",
+            snapshot_id="abcdef12",
+            target_layer="layer2",
+            mode="live",
+            app_id="akira",
+            target_volumes=["akira_data"],
+        )
+    assert exc_info.value.code is AgentErrorCode.INTERNAL_ERROR
+    assert "clear" in removed_helpers and "extract" in removed_helpers
+
+
+def test_pre_backup_hook_timeout_and_truncation(tmp_path: Path) -> None:
+    block_ev = threading.Event()
+    closed_flag = [False]
+
+    class _BlockingStream:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            block_ev.wait(timeout=5.0)
+            raise StopIteration
+
+        def close(self) -> None:
+            closed_flag[0] = True
+            block_ev.set()
+
+    class _TimeoutApi:
+        def exec_create(self, _cid: str, **_kwargs: Any):
+            return {"Id": "exec-timeout"}
+
+        def exec_start(self, _eid: str, stream: bool = True, demux: bool = True):
+            del stream, demux
+            return _BlockingStream()
+
+        def exec_inspect(self, _eid: str):
+            return {"ExitCode": 0}
+
+    class _Client:
+        def __init__(self, api_obj: Any) -> None:
+            self.api = api_obj
+
+            class _C:
+                def list(_s, **_kw: Any):
+                    return [SimpleNamespace(id="cid-1")]
+
+            self.containers = _C()
+
+        def close(self) -> None:
+            pass
+
+    mgr_t, _, _, _, _ = _make_manager(tmp_path, docker_factory=lambda: _Client(_TimeoutApi()))
+    t_res = mgr_t.run_pre_backup_hook(
+        app_id="akira",
+        service="db",
+        executable="redis-cli",
+        args=["SAVE"],
+        timeout_s=1,
+    )
+    assert t_res["timed_out"] is True
+    assert t_res["exit_code"] is None
+    assert closed_flag[0] is True
+
+    class _LargeApi:
+        def exec_create(self, _cid: str, **_kwargs: Any):
+            return {"Id": "exec-big"}
+
+        def exec_start(self, _eid: str, stream: bool = True, demux: bool = True):
+            del stream, demux
+            return iter([(b"A" * 70_000, b"")])
+
+        def exec_inspect(self, _eid: str):
+            return {"ExitCode": 0}
+
+    mgr_b, _, _, _, _ = _make_manager(tmp_path, docker_factory=lambda: _Client(_LargeApi()))
+    b_res = mgr_b.run_pre_backup_hook(
+        app_id="akira",
+        service="db",
+        executable="redis-cli",
+        args=["SAVE"],
+        timeout_s=5,
+    )
+    assert b_res["timed_out"] is False
+    assert b_res["output_truncated"] is True
+    assert len(b_res["output_excerpt"].encode("utf-8")) <= 65_536
+
+
+def test_layer1_restore_drill_dir_mode_under_restrictive_umask_and_symlink_config_dir(tmp_path: Path) -> None:
+    def _runner(argv: list[str], *, env: dict[str, str], timeout_s: int, stdin_bytes: bytes | None = None):
+        del env, timeout_s, stdin_bytes
+        if "version" in argv:
+            return SimpleNamespace(returncode=0, stdout=b"restic 0.16.4", stderr=b"")
+        if "restore" in argv:
+            target = Path(argv[argv.index("--target") + 1])
+            (target / "hub.db").write_bytes(b"db")
+            (target / "manifest.json").write_text("{}", encoding="utf-8")
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    old_umask = os.umask(0o077)
+    try:
+        mgr_prod, repo_prod, _, drill_prod, _ = _make_manager(
+            tmp_path / "prod", runner=_runner, env="production"
+        )
+        repo_prod.mkdir(mode=0o700)
+        mgr_prod.restore_backup(restore_job_id="u1", snapshot_id="abcdef12", target_layer="layer1", mode="drill")
+        assert stat.S_IMODE(os.stat(drill_prod).st_mode) == 0o750
+
+        mgr_dev, repo_dev, _, drill_dev, _ = _make_manager(
+            tmp_path / "dev", runner=_runner, env="development"
+        )
+        repo_dev.mkdir(mode=0o700)
+        mgr_dev.restore_backup(restore_job_id="u2", snapshot_id="abcdef12", target_layer="layer1", mode="drill")
+        assert stat.S_IMODE(os.stat(drill_dev).st_mode) == 0o700
+    finally:
+        os.umask(old_umask)
+
+    # Symlinked config_dir rejected in Layer 1 backup.
+    real_cfg = tmp_path / "real_cfg"
+    real_cfg.mkdir()
+    sym_cfg = tmp_path / "sym_cfg"
+    sym_cfg.symlink_to(real_cfg)
+    repo_s = tmp_path / "repo_s"
+    repo_s.mkdir(mode=0o700)
+    staging_s = tmp_path / "staging_s"
+    staged_s = staging_s / "bkp-s"
+    staged_s.mkdir(parents=True, mode=0o700)
+    (staged_s / "hub.db").write_bytes(b"db")
+    (staged_s / "manifest.json").write_text("{}", encoding="utf-8")
+    mgr_sym = BackupManager(
+        backend=LocalResticRepository(repo_s),
+        password_file=_make_pw_file(tmp_path / "pw_s"),
+        staging_dir=staging_s,
+        restore_drill_dir=tmp_path / "drill_s",
+        config_dir=sym_cfg,
+        agent_runtime_dir=tmp_path / "rt_s",
+        forbidden_key_roots=(),
+        subprocess_runner=_runner,
+        which_fn=lambda _b: "/usr/bin/restic",
+        disk_usage_fn=lambda _p: SimpleNamespace(free=10 * 1024 * 1024 * 1024),
+    )
+    with pytest.raises(BackupError) as exc_info:
+        mgr_sym.run_backup(backup_id="bkp-s", layer="layer1", staging_subdir="bkp-s")
+    assert exc_info.value.code is AgentErrorCode.SECURITY_VIOLATION
