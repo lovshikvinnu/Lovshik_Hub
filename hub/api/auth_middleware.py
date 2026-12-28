@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import unquote
 
 from fastapi import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -19,11 +20,25 @@ _PUBLIC_ROUTES = frozenset(
         ("POST", "/api/v1/auth/login"),
     }
 )
+_UI_SAFE_METHODS = frozenset({"GET", "HEAD"})
 
 
-def _is_public_request(method: str, path: str) -> bool:
-    """Return True only for exact ``GET /health`` and exact ``POST /api/v1/auth/login``."""
-    return (method.upper(), path) in _PUBLIC_ROUTES
+def _is_api_path(path: str) -> bool:
+    """Return True if raw or percent-decoded path targets the ``/api`` namespace."""
+    if path == "/api" or path.startswith("/api/"):
+        return True
+    decoded = unquote(path)
+    return decoded == "/api" or decoded.startswith("/api/")
+
+
+def _is_public_request(method: str, path: str, *, serve_ui: bool) -> bool:
+    """Return True for public API routes and, when ``serve_ui=True``, non-API GET/HEAD."""
+    upper_method = method.upper()
+    if (upper_method, path) in _PUBLIC_ROUTES:
+        return True
+    if serve_ui and upper_method in _UI_SAFE_METHODS and not _is_api_path(path):
+        return True
+    return False
 
 
 class ApiV1AuthMiddleware:
@@ -39,7 +54,10 @@ class ApiV1AuthMiddleware:
 
         method = str(scope.get("method", "GET")).upper()
         path = str(scope.get("path", ""))
-        if _is_public_request(method, path):
+        app_obj = scope.get("app")
+        settings = getattr(getattr(app_obj, "state", None), "settings", None)
+        serve_ui = bool(getattr(settings, "serve_ui", False))
+        if _is_public_request(method, path, serve_ui=serve_ui):
             await self.app(scope, receive, send)
             return
 

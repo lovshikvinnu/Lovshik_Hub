@@ -131,6 +131,16 @@ class _FakeAgentClient:
             "removed_networks": ["akira_internal"],
             "removed_images": [],
             "removed_project_dir": False,
+            "removed_secrets_file": False,
+        }
+
+    def list_secret_keys(self, _app_id: str, **_kwargs: object) -> dict[str, object]:
+        return {
+            "configured_keys": [],
+            "file_exists": False,
+            "last_modified_at": None,
+            "sops_available": True,
+            "age_key_ready": True,
         }
 
 

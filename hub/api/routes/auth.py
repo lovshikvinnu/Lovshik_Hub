@@ -16,7 +16,11 @@ from hub.api.dependencies import (
     resolve_session_factory,
 )
 from hub.api.middleware import get_request_id
-from hub.auth.service import authenticate_login, revoke_session_logout
+from hub.auth.service import (
+    authenticate_login,
+    recover_csrf_token_for_session,
+    revoke_session_logout,
+)
 from hub.config.settings import Settings
 from hub.db.models.session import Session
 from hub.db.session import OrmSession
@@ -118,10 +122,19 @@ def logout(
 
 @protected_auth_router.get("/me", response_model=AuthMeResponse)
 def get_me(
+    request: Request,
+    response: Response,
     auth: Annotated[AuthenticatedAdmin, Depends(require_authenticated_admin)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> AuthMeResponse:
-    """Return the authenticated administrator profile and safe session metadata."""
+    """Return the authenticated administrator profile, session metadata, and derived CSRF token."""
+    csrf_token = recover_csrf_token_for_session(
+        raw_session_token=request.cookies.get(settings.cookie_name),
+        session_record=auth.session,
+    )
+    response.headers["Cache-Control"] = "no-store"
     return AuthMeResponse(
         user=AuthUserResponse.model_validate(auth.user),
         session=AuthSessionMetadata.model_validate(auth.session),
+        csrf_token=csrf_token,
     )

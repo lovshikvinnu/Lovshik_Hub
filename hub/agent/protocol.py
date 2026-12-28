@@ -18,6 +18,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from hub.agent.secrets_provider import (
+    validate_secret_key_name,
+    validate_secrets_map,
+)
+
 PROTOCOL_VERSION = "1.0"
 MAX_REQUEST_BYTES = 1_048_576  # 1 MiB
 MAX_RESPONSE_BYTES = 4_194_304  # 4 MiB
@@ -224,6 +229,9 @@ class AgentOp(StrEnum):
     STOP_STACK = "stop_stack"
     SYNC_CADDY_ROUTE = "sync_caddy_route"
     PURGE_STACK = "purge_stack"
+    LIST_SECRET_KEYS = "list_secret_keys"
+    UPSERT_SECRETS = "upsert_secrets"
+    DELETE_SECRET = "delete_secret"
 
 
 class AgentErrorCode(StrEnum):
@@ -247,6 +255,7 @@ class AgentErrorCode(StrEnum):
     CADDY_VALIDATE_FAILED = "CADDY_VALIDATE_FAILED"
     CADDY_RELOAD_FAILED = "CADDY_RELOAD_FAILED"
     DOCKER_UNAVAILABLE = "DOCKER_UNAVAILABLE"
+    SOPS_UNAVAILABLE = "SOPS_UNAVAILABLE"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -500,6 +509,16 @@ class AgentRequest(BaseModel):
         if not math.isfinite(parsed):
             raise ValueError("timeout_seconds must be finite.")
         return parsed
+
+    def __repr__(self) -> str:
+        safe_params = (
+            "{'<redacted secrets>'}" if self.op == AgentOp.UPSERT_SECRETS.value else repr(self.params)
+        )
+        return (
+            f"AgentRequest(protocol_version={self.protocol_version!r}, "
+            f"request_id={self.request_id!r}, op={self.op!r}, "
+            f"timeout_seconds={self.timeout_seconds!r}, params={safe_params})"
+        )
 
 
 class AgentErrorPayload(BaseModel):
@@ -870,6 +889,7 @@ class PurgeStackParams(BaseModel):
     remove_volumes: Literal[True] = True
     remove_images: bool = False
     remove_project_dir: bool = False
+    remove_secrets: bool = False
 
     @field_validator("app_row_id")
     @classmethod
@@ -975,3 +995,63 @@ class SyncCaddyRouteParams(BaseModel):
             if len(hostname) > 253:
                 raise ValueError("Constructed hostname exceeds 253 characters.")
         return self
+
+
+class ListSecretKeysParams(BaseModel):
+    """Parameters for metadata-only ``list_secret_keys`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_list_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+
+class UpsertSecretsParams(BaseModel):
+    """Parameters for write-only ``upsert_secrets`` IPC operation (redacts ``__repr__``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str
+    secrets: dict[str, str] = Field(repr=False)
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_upsert_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+    @field_validator("secrets", mode="before")
+    @classmethod
+    def _validate_upsert_secrets(cls, value: Any) -> dict[str, str]:
+        return validate_secrets_map(value, allow_empty=False)
+
+    def __repr__(self) -> str:
+        return f"UpsertSecretsParams(app_id={self.app_id!r}, keys={sorted(self.secrets.keys())!r})"
+
+
+class DeleteSecretParams(BaseModel):
+    """Parameters for ``delete_secret`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str
+    key_name: str
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_delete_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+    @field_validator("key_name")
+    @classmethod
+    def _validate_delete_key_name(cls, value: str) -> str:
+        return validate_secret_key_name(value)

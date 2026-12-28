@@ -35,18 +35,25 @@ from hub.agent.protocol import (
     AgentOp,
     AgentRequest,
     AgentResponse,
+    DeleteSecretParams,
     DeployStackParams,
     InspectStackParams,
+    ListSecretKeysParams,
     PingParams,
     ProtocolError,
     PurgeStackParams,
     StopStackParams,
     SyncCaddyRouteParams,
+    UpsertSecretsParams,
     is_valid_request_id,
     read_frame,
     write_frame,
 )
-from hub.agent.secrets_provider import MissingRequiredSecretsError
+from hub.agent.secrets_provider import (
+    MissingRequiredSecretsError,
+    SopsOperationError,
+    SopsUnavailableError,
+)
 from hub.config.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -200,11 +207,13 @@ class AgentServer:
         inspector: DockerInspector | Any | None = None,
         stack_manager: Any | None = None,
         caddy_manager: Any | None = None,
+        secret_provider: Any | None = None,
     ) -> None:
         self.config = config
         self._inspector = DockerInspector() if inspector is None else inspector
         self._stack_manager = stack_manager
         self._caddy_manager = caddy_manager
+        self._secret_provider = secret_provider
         self._lock_fd: int | None = None
         self._listen_sock: socket.socket | None = None
         self._socket_identity: tuple[int, int] | None = None
@@ -539,6 +548,94 @@ class AgentServer:
                     result=result,
                 )
 
+            if request.op == AgentOp.LIST_SECRET_KEYS.value and self._secret_provider is not None:
+                try:
+                    list_params = ListSecretKeysParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for list_secret_keys.",
+                        ),
+                    )
+                result = self._secret_provider.list_keys(list_params.app_id)
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.UPSERT_SECRETS.value and self._secret_provider is not None:
+                try:
+                    upsert_params = UpsertSecretsParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for upsert_secrets.",
+                        ),
+                    )
+                try:
+                    result = self._secret_provider.upsert_secrets(
+                        upsert_params.app_id,
+                        upsert_params.secrets,
+                    )
+                except ValueError as exc:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.VALIDATION_ERROR,
+                            phase="secrets",
+                            retryable=False,
+                            message=str(exc),
+                        ),
+                    )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.DELETE_SECRET.value and self._secret_provider is not None:
+                try:
+                    del_params = DeleteSecretParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for delete_secret.",
+                        ),
+                    )
+                result = self._secret_provider.delete_secret(
+                    del_params.app_id,
+                    del_params.key_name,
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
             return AgentResponse(
                 request_id=request.request_id,
                 ok=False,
@@ -583,6 +680,18 @@ class AgentServer:
                     code=AgentErrorCode.CADDY_RELOAD_FAILED,
                     phase="caddy",
                     retryable=True,
+                    message=str(exc),
+                ),
+            )
+        except (SopsUnavailableError, SopsOperationError) as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.SOPS_UNAVAILABLE,
+                    phase="secrets",
+                    retryable=isinstance(exc, SopsUnavailableError),
                     message=str(exc),
                 ),
             )

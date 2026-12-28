@@ -28,14 +28,12 @@ from hub.agent.protocol import (
     AgentErrorCode,
     DeployStackParams,
     EffectiveConfig,
-    EffectivePortBinding,
     InspectStackParams,
     PurgeStackParams,
     RollbackTarget,
     SourceSpec,
     StopStackParams,
 )
-from hub.agent.secrets_provider import MissingRequiredSecretsError, NullSecretProvider
 from hub.api.errors import ErrorCode, HubAPIError
 from hub.api.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, decode_cursor, encode_cursor
 from hub.audit.service import record_event, record_failure_event
@@ -53,18 +51,21 @@ from hub.db.models.deployment import (
 from hub.db.models.route import Route, RouteSyncStatus
 from hub.db.models.user import User
 from hub.db.session import OrmSession
+from hub.overrides.service import (
+    DEFAULT_CPUS,
+    DEFAULT_LOG_MAX_FILE,
+    DEFAULT_LOG_MAX_SIZE,
+    DEFAULT_MEMORY_MB,
+    resolve_effective_bundle,
+)
 from hub.schemas.deployments import DeclaredPortView, PortApprovalRequest, PortApprovalResponse, PurgeRequest
 from hub.validation.exceptions import RegistrationValidationError
 from hub.validation.service import validate_manifest_yaml
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MEMORY_MB = 512.0
-DEFAULT_CPUS = 1.0
-MAX_MEMORY_MB = 4096.0
-MAX_CPUS = 4.0
-LOG_MAX_SIZE = "10m"
-LOG_MAX_FILE = "3"
+LOG_MAX_SIZE = DEFAULT_LOG_MAX_SIZE
+LOG_MAX_FILE = DEFAULT_LOG_MAX_FILE
 LOCK_TTL_SECONDS = 900
 MAX_LOG_TAIL_BYTES = 65_536
 
@@ -172,84 +173,8 @@ def resolve_effective_config(
     app_row: App,
     settings: Settings,
 ) -> EffectiveConfig:
-    """Resolve 3-tier effective config (Tier 1 Hub > Tier 2 DB approvals/routes > Tier 3 manifest)."""
-    manifest = _parse_app_manifest(app_row)
-
-    # Tier 3 defaults clamped by Tier 1 ceilings.
-    req_mem = (
-        manifest.runtime.resources.memory_mb
-        if manifest.runtime.resources is not None and manifest.runtime.resources.memory_mb is not None
-        else DEFAULT_MEMORY_MB
-    )
-    req_cpus = (
-        manifest.runtime.resources.cpus
-        if manifest.runtime.resources is not None and manifest.runtime.resources.cpus is not None
-        else DEFAULT_CPUS
-    )
-    memory_mb = min(float(req_mem), MAX_MEMORY_MB)
-    cpus = min(float(req_cpus), MAX_CPUS)
-
-    # Tier 2: routes table is authoritative over legacy apps.routing_enabled.
-    route_row = db.scalars(select(Route).where(Route.app_row_id == app_row.id)).first()
-    if route_row is not None:
-        routing_enabled = bool(route_row.enabled)
-        subdomain: str | None = route_row.subdomain
-    else:
-        routing_enabled = False
-        subdomain = app_row.subdomain
-
-    # Tier 2: active port approvals validated against declared manifest ports.
-    declared_by_name = {p.name: p for p in manifest.runtime.ports}
-    active_approvals = list(
-        db.scalars(
-            select(AppPortApproval).where(
-                AppPortApproval.app_row_id == app_row.id,
-                AppPortApproval.revoked_at.is_(None),
-            )
-        ).all()
-    )
-    forbidden = _forbidden_host_ports(settings)
-    approved_ports: list[EffectivePortBinding] = []
-    for appr in active_approvals:
-        decl = declared_by_name.get(appr.port_name)
-        if decl is None:
-            continue
-        if (
-            decl.service != appr.service
-            or decl.container_port != appr.container_port
-            or decl.protocol != appr.protocol
-        ):
-            continue
-        if appr.host_port in forbidden:
-            continue
-        approved_ports.append(
-            EffectivePortBinding(
-                port_name=appr.port_name,
-                service=appr.service,
-                container_port=appr.container_port,
-                host_port=appr.host_port,
-                protocol=appr.protocol,  # type: ignore[arg-type]
-                host_bind_ip=appr.host_bind_ip,
-                bind_scope=appr.bind_scope,  # type: ignore[arg-type]
-            )
-        )
-
-    env_defaults = (
-        dict(manifest.env.defaults) if manifest.env is not None else {}
-    )
-
-    return EffectiveConfig(
-        memory_mb=memory_mb,
-        cpus=cpus,
-        routing_enabled=routing_enabled,
-        subdomain=subdomain,
-        internal_port=manifest.runtime.internal_port,
-        entrypoint_service=manifest.runtime.entrypoint_service,
-        env_defaults=env_defaults,
-        approved_ports=approved_ports,
-        log_max_size=LOG_MAX_SIZE,
-        log_max_file=LOG_MAX_FILE,
-    )
+    """Resolve 3-tier effective config (Tier 1 Hub > Tier 2 DB overrides/approvals/routes > Tier 3 manifest)."""
+    return resolve_effective_bundle(db, app_row=app_row, settings=settings).effective_config
 
 
 def _validate_bind_ip_for_scope(
@@ -849,6 +774,7 @@ def _run_purge_worker(
                         "removed_networks": purge_res.get("removed_networks", []),
                         "removed_images": purge_res.get("removed_images", []),
                         "removed_project_dir": bool(purge_res.get("removed_project_dir", False)),
+                        "removed_secrets_file": bool(purge_res.get("removed_secrets_file", False)),
                     },
                 )
                 db.commit()
@@ -889,14 +815,31 @@ def dispatch_deployment(
 
     manifest = _parse_app_manifest(app_row)
     required_keys = (
-        [item.name for item in manifest.env.required_secrets]
+        sorted({item.name for item in manifest.env.required_secrets})
         if manifest.env is not None
         else []
     )
-    try:
-        NullSecretProvider().resolve_secrets(app_row.app_id, required_keys)
-    except MissingRequiredSecretsError as exc:
-        raise HubAPIError(ErrorCode.MANIFEST_VALIDATION_FAILED, str(exc)) from exc
+    if required_keys:
+        try:
+            secret_meta = agent_client.list_secret_keys(
+                app_row.app_id,
+                request_id=f"{owner_req_id}_sec"[:64],
+                actor_id=actor_user.id,
+            )
+        except AgentClientError as exc:
+            raise map_agent_error_to_hub_api_error(exc) from exc
+        if not secret_meta.get("sops_available") or not secret_meta.get("age_key_ready"):
+            raise HubAPIError(
+                ErrorCode.AGENT_UNAVAILABLE,
+                "Encrypted secrets backend (SOPS/age) is unavailable.",
+            )
+        configured = {str(k) for k in (secret_meta.get("configured_keys") or [])}
+        missing = sorted(set(required_keys) - configured)
+        if missing:
+            raise HubAPIError(
+                ErrorCode.MANIFEST_VALIDATION_FAILED,
+                f"Missing required secret(s): {', '.join(missing)}.",
+            )
 
     if app_row.source_type == "oci" and source_ref_override is not None:
         raise HubAPIError(
@@ -983,7 +926,16 @@ def dispatch_deployment(
         rollback_of_id = target_dep.id
         pinned_rev = target_dep.source_revision
 
-    eff_cfg = resolve_effective_config(db, app_row=app_row, settings=settings)
+    eff_bundle = resolve_effective_bundle(db, app_row=app_row, settings=settings)
+    eff_cfg = eff_bundle.effective_config
+    eff_snapshot = eff_cfg.model_dump(mode="json")
+    eff_snapshot["config_override_version"] = eff_bundle.override_version
+    eff_snapshot["config_override_sha256"] = eff_bundle.override_sha256
+    eff_snapshot["clamped_fields"] = list(eff_bundle.clamped_fields)
+    eff_snapshot["healthcheck"] = {
+        "wait_timeout_s": eff_bundle.health_wait_timeout_s,
+        "poll_interval_s": eff_bundle.health_poll_interval_s,
+    }
 
     _acquire_operation_lock(
         db,
@@ -1007,7 +959,7 @@ def dispatch_deployment(
         manifest_version=app_row.manifest_version,
         manifest_sha256=_sha256_text(app_row.manifest_yaml),
         compose_sha256=_sha256_text(app_row.compose_yaml),
-        effective_config_json=json.dumps(eff_cfg.model_dump(mode="json"), sort_keys=True),
+        effective_config_json=json.dumps(eff_snapshot, sort_keys=True),
         rollback_of_deployment_id=rollback_of_id,
         created_at=now,
     )
@@ -1047,8 +999,8 @@ def dispatch_deployment(
         effective_config=eff_cfg,
         rollback_target=rollback_target,
         pinned_image_tags=pinned_image_tags,
-        health_wait_timeout_s=settings.deploy_health_timeout_max_s,
-        health_poll_interval_s=2,
+        health_wait_timeout_s=eff_bundle.health_wait_timeout_s,
+        health_poll_interval_s=eff_bundle.health_poll_interval_s,
         retain_image_tags=settings.retained_image_tags,
     )
 
@@ -1200,6 +1152,7 @@ def dispatch_purge(
             "reason": payload.reason,
             "remove_images": payload.remove_images,
             "remove_project_dir": payload.remove_project_dir,
+            "remove_secrets": payload.remove_secrets,
         },
     )
     db.commit()
@@ -1210,6 +1163,7 @@ def dispatch_purge(
         remove_volumes=True,
         remove_images=payload.remove_images,
         remove_project_dir=payload.remove_project_dir,
+        remove_secrets=payload.remove_secrets,
     )
     try:
         executor.submit(

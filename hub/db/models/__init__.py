@@ -1,6 +1,7 @@
 """ORM models and contract enumerations for Lovshik Hub."""
 
 from hub.db.models.app import App, AppActualState, AppDesiredState, AppSourceType
+from hub.db.models.app_config_override import AppConfigOverride
 from hub.db.models.app_operation_lock import AppLockOperation, AppOperationLock
 from hub.db.models.app_port_approval import (
     AppPortApproval,
@@ -21,6 +22,7 @@ from hub.db.models.user import User, UserRole
 __all__ = [
     "App",
     "AppActualState",
+    "AppConfigOverride",
     "AppDesiredState",
     "AppLockOperation",
     "AppOperationLock",

@@ -52,7 +52,10 @@ from hub.agent.protocol import (
 from hub.agent.secrets_provider import (
     MissingRequiredSecretsError,
     NullSecretProvider,
+    PerAppSecretLock,
     SecretProvider,
+    SopsOperationError,
+    SopsUnavailableError,
 )
 from hub.validation.exceptions import RegistrationValidationError
 from hub.validation.service import validate_manifest_yaml, validate_registration_package
@@ -168,11 +171,38 @@ def _minimal_compose_env() -> dict[str, str]:
     return env
 
 
-def _sanitize_and_truncate_log_tail(raw_text: str, *, max_bytes: int = MAX_LOG_TAIL_BYTES) -> str:
-    """Redact sensitive lines and truncate strictly to ``<= max_bytes`` UTF-8 bytes."""
+def _build_scrub_candidates(secret_values: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    candidates: set[str] = set()
+    for val in secret_values:
+        if not isinstance(val, str) or len(val) < 4:
+            continue
+        candidates.add(val)
+        if "$" in val:
+            candidates.add(val.replace("$", "$$"))
+    return tuple(sorted(candidates, key=len, reverse=True))
+
+
+def _scrub_secret_values(text: str, secret_values: tuple[str, ...] | list[str]) -> str:
+    if not text or not secret_values:
+        return text
+    result = text
+    for candidate in _build_scrub_candidates(secret_values):
+        if candidate in result:
+            result = result.replace(candidate, "[REDACTED]")
+    return result
+
+
+def _sanitize_and_truncate_log_tail(
+    raw_text: str,
+    *,
+    secret_values: tuple[str, ...] | list[str] = (),
+    max_bytes: int = MAX_LOG_TAIL_BYTES,
+) -> str:
+    """Scrub resolved secrets, redact sensitive lines, and truncate to ``<= max_bytes``."""
     if not raw_text:
         return ""
-    safe_lines = [_sanitize_error_message(line) for line in raw_text.splitlines()]
+    scrubbed = _scrub_secret_values(raw_text, secret_values)
+    safe_lines = [_sanitize_error_message(line) for line in scrubbed.splitlines()]
     joined = "\n".join(safe_lines)
     encoded = joined.encode("utf-8")
     if len(encoded) <= max_bytes:
@@ -204,6 +234,7 @@ def _write_secure_file(path: Path, content: str, *, mode: int = 0o600) -> None:
 
 
 def _format_env_file(env_map: dict[str, str]) -> str:
+    """Format Compose ``--env-file`` entries with strict literal quoting and ``$`` -> ``$$``."""
     lines: list[str] = []
     for key in sorted(env_map.keys()):
         val = env_map[key]
@@ -211,7 +242,8 @@ def _format_env_file(env_map: dict[str, str]) -> str:
             raise ComposePolicyError("Invalid environment variable name.")
         if "\x00" in val or "\n" in val or "\r" in val:
             raise ComposePolicyError("Environment value contains forbidden newline or NUL byte.")
-        lines.append(f"{key}={val}")
+        escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$")
+        lines.append(f'{key}="{escaped}"')
     return ("\n".join(lines) + "\n") if lines else ""
 
 
@@ -579,6 +611,7 @@ class StackManager:
         inspector: DockerInspector | None = None,
         git_source: GitSourceManager | None = None,
         secret_provider: SecretProvider | None = None,
+        secret_lock: PerAppSecretLock | None = None,
         caddy_manager: Any | None = None,
         compose_runner: Callable[..., _CmdResult] | None = None,
         docker_client_factory: Callable[[], Any] | None = None,
@@ -596,6 +629,7 @@ class StackManager:
         self._secret_provider: SecretProvider = (
             NullSecretProvider() if secret_provider is None else secret_provider
         )
+        self._secret_lock = secret_lock
         self._caddy_manager = caddy_manager
         self._compose_runner = _default_compose_runner if compose_runner is None else compose_runner
         self._docker_client_factory = (
@@ -784,6 +818,8 @@ class StackManager:
         env_path = self._ephemeral_env_path(params.deployment_id)
         partial_provenance: dict[str, Any] = {}
         log_chunks: list[str] = []
+        resolved_secrets: dict[str, str] = {}
+        secret_values_for_scrub: list[str] = []
 
         try:
             # 1. Source checkout / staging
@@ -933,6 +969,15 @@ class StackManager:
                     phase="secrets",
                     details={"missing_keys": list(exc.missing_keys), **partial_provenance},
                 ) from exc
+            except (SopsUnavailableError, SopsOperationError) as exc:
+                raise ComposeExecutionError(
+                    str(exc),
+                    code=AgentErrorCode.SOPS_UNAVAILABLE,
+                    phase="secrets",
+                    retryable=isinstance(exc, SopsUnavailableError),
+                    details=partial_provenance,
+                ) from exc
+            secret_values_for_scrub = list(resolved_secrets.values())
 
             # 4. Generate hub.override.yaml (never mutating project_dir)
             base_compose = _parse_base_compose(params.compose_yaml)
@@ -971,7 +1016,10 @@ class StackManager:
             )
             log_chunks.append(cfg_res.stdout + "\n" + cfg_res.stderr)
             if cfg_res.returncode != 0:
-                partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail("\n".join(log_chunks))
+                partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
+                    "\n".join(log_chunks),
+                    secret_values=secret_values_for_scrub,
+                )
                 raise ComposeExecutionError(
                     "docker compose config failed.",
                     code=AgentErrorCode.COMPOSE_FAILED,
@@ -986,9 +1034,12 @@ class StackManager:
                     effective_config=params.effective_config,
                 )
             except ComposePolicyError as exc:
-                partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail("\n".join(log_chunks))
+                partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
+                    "\n".join(log_chunks),
+                    secret_values=secret_values_for_scrub,
+                )
                 raise ComposeExecutionError(
-                    str(exc),
+                    _scrub_secret_values(str(exc), secret_values_for_scrub),
                     code=exc.code,
                     phase=exc.phase,
                     details=partial_provenance,
@@ -1000,7 +1051,10 @@ class StackManager:
                     pull_res = self._compose_runner([*base_argv, "pull"], timeout_s=_BUILD_TIMEOUT_S, env=cmd_env)
                     log_chunks.append(pull_res.stdout + "\n" + pull_res.stderr)
                     if pull_res.returncode != 0:
-                        partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail("\n".join(log_chunks))
+                        partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
+                            "\n".join(log_chunks),
+                            secret_values=secret_values_for_scrub,
+                        )
                         raise ComposeExecutionError(
                             "Failed to pull OCI image.",
                             code=AgentErrorCode.OCI_PULL_FAILED,
@@ -1017,7 +1071,10 @@ class StackManager:
                         build_res = self._compose_runner([*base_argv, "build"], timeout_s=_BUILD_TIMEOUT_S, env=cmd_env)
                         log_chunks.append(build_res.stdout + "\n" + build_res.stderr)
                         if build_res.returncode != 0:
-                            partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail("\n".join(log_chunks))
+                            partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
+                                "\n".join(log_chunks),
+                                secret_values=secret_values_for_scrub,
+                            )
                             raise ComposeExecutionError(
                                 "docker compose build failed.",
                                 code=AgentErrorCode.BUILD_FAILED,
@@ -1032,7 +1089,10 @@ class StackManager:
                         pull_res = self._compose_runner([*base_argv, "pull"], timeout_s=_BUILD_TIMEOUT_S, env=cmd_env)
                         log_chunks.append(pull_res.stdout + "\n" + pull_res.stderr)
                         if pull_res.returncode != 0:
-                            partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail("\n".join(log_chunks))
+                            partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
+                                "\n".join(log_chunks),
+                                secret_values=secret_values_for_scrub,
+                            )
                             raise ComposeExecutionError(
                                 "docker compose pull failed.",
                                 code=AgentErrorCode.OCI_PULL_FAILED,
@@ -1056,7 +1116,10 @@ class StackManager:
             up_res = self._compose_runner(up_args, timeout_s=_COMPOSE_TIMEOUT_S, env=cmd_env)
             log_chunks.append(up_res.stdout + "\n" + up_res.stderr)
             if up_res.returncode != 0:
-                partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail("\n".join(log_chunks))
+                partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
+                    "\n".join(log_chunks),
+                    secret_values=secret_values_for_scrub,
+                )
                 raise ComposeExecutionError(
                     "docker compose up failed.",
                     code=AgentErrorCode.COMPOSE_FAILED,
@@ -1071,7 +1134,10 @@ class StackManager:
                 timeout_s=params.health_wait_timeout_s,
                 interval_s=params.health_poll_interval_s,
             )
-            log_tail = _sanitize_and_truncate_log_tail("\n".join(log_chunks))
+            log_tail = _sanitize_and_truncate_log_tail(
+                "\n".join(log_chunks),
+                secret_values=secret_values_for_scrub,
+            )
             partial_provenance["log_tail"] = log_tail
 
             if final_inspect is None or final_inspect.get("derived_actual_state") != "running_healthy":
@@ -1103,6 +1169,8 @@ class StackManager:
                 "log_tail": log_tail,
             }
         finally:
+            resolved_secrets.clear()
+            secret_values_for_scrub.clear()
             try:
                 if os.path.lexists(env_path):
                     os.unlink(env_path)
@@ -1300,6 +1368,12 @@ class StackManager:
                             phase="preflight",
                         )
 
+            removed_secrets_file = False
+            if params.remove_secrets:
+                remove_fn = getattr(self._secret_provider, "remove_secrets_file", None)
+                if callable(remove_fn):
+                    removed_secrets_file = bool(remove_fn(params.app_id))
+
             return {
                 "app_id": params.app_id,
                 "removed_containers": removed_containers,
@@ -1307,6 +1381,7 @@ class StackManager:
                 "removed_networks": removed_networks,
                 "removed_images": removed_images,
                 "removed_project_dir": removed_project_dir,
+                "removed_secrets_file": removed_secrets_file,
                 "caddy_removed": caddy_removed,
             }
         finally:
