@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 PROBLEM_TYPE_PREFIX = "urn:lovshik-hub:problem:"
+_SECRETS_PATH_RE = re.compile(r"^/api/v1/apps/[^/]+/secrets(?:/.*)?$")
 
 
 class ErrorCode(StrEnum):
@@ -166,7 +168,11 @@ _VALIDATION_TYPE_MESSAGES: dict[str, str] = {
 }
 
 
-def _format_validation_errors(exc: RequestValidationError) -> tuple[int, list[ErrorDetail]]:
+def _format_validation_errors(
+    exc: RequestValidationError,
+    *,
+    redact_secret_fields: bool = False,
+) -> tuple[int, list[ErrorDetail]]:
     details: list[ErrorDetail] = []
     is_bad_request = False
     for err in exc.errors():
@@ -176,6 +182,14 @@ def _format_validation_errors(exc: RequestValidationError) -> tuple[int, list[Er
             is_bad_request = True
         if err_type == "json_invalid":
             field = "body"
+        elif redact_secret_fields and loc:
+            loc_parts = [str(part) for part in loc]
+            if len(loc_parts) >= 3 and loc_parts[0] == "body" and loc_parts[1] == "secrets":
+                field = "body.secrets.<key>"
+            elif len(loc_parts) >= 2 and loc_parts[0] == "path" and loc_parts[1] == "key_name":
+                field = "path.key_name"
+            else:
+                field = ".".join(loc_parts)
         elif loc:
             field = ".".join(str(part) for part in loc)
         else:
@@ -218,7 +232,8 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        status_code, errors = _format_validation_errors(exc)
+        redact_secrets = bool(_SECRETS_PATH_RE.fullmatch(request.url.path))
+        status_code, errors = _format_validation_errors(exc, redact_secret_fields=redact_secrets)
         detail = (
             "Malformed request payload or invalid query parameter."
             if status_code == 400
@@ -230,6 +245,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_override=status_code,
             detail=detail,
             errors=errors,
+            headers={"Cache-Control": "no-store"} if redact_secrets else None,
         )
 
     @app.exception_handler(StarletteHTTPException)

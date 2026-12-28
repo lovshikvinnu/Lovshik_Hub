@@ -8,6 +8,7 @@ from hub.api.routes.health import router as health_router
 from hub.api.routes.overrides import router as overrides_router
 from hub.api.routes.ports import router as ports_router
 from hub.api.routes.routes import router as routes_router
+from hub.api.routes.secrets import router as secrets_router
 
 __all__ = [
     "apps_router",
@@ -19,4 +20,5 @@ __all__ = [
     "protected_auth_router",
     "public_auth_router",
     "routes_router",
+    "secrets_router",
 ]

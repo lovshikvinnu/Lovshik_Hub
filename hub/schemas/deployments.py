@@ -43,6 +43,7 @@ class PurgeRequest(BaseModel):
     confirm_destroy_volumes: bool
     remove_images: bool = False
     remove_project_dir: bool = False
+    remove_secrets: bool = False
     reason: str = Field(min_length=1, max_length=256)
 
     @field_validator("reason")

@@ -19,12 +19,15 @@ from hub.agent.protocol import (
     AgentOp,
     AgentRequest,
     AgentResponse,
+    DeleteSecretParams,
     DeployStackParams,
     InspectStackParams,
+    ListSecretKeysParams,
     ProtocolError,
     PurgeStackParams,
     StopStackParams,
     SyncCaddyRouteParams,
+    UpsertSecretsParams,
     read_frame,
     write_frame,
 )
@@ -114,6 +117,7 @@ def map_agent_error_to_hub_api_error(exc: AgentClientError) -> HubAPIError:
     if isinstance(exc, AgentUnavailableError) or exc.code in (
         AgentErrorCode.DOCKER_UNAVAILABLE,
         AgentErrorCode.CADDY_UNREACHABLE,
+        AgentErrorCode.SOPS_UNAVAILABLE,
     ):
         return HubAPIError(ErrorCode.AGENT_UNAVAILABLE, exc.detail)
 
@@ -214,7 +218,12 @@ class AgentClient:
             err = response.error
             err_cls = (
                 AgentUnavailableError
-                if err.code in (AgentErrorCode.DOCKER_UNAVAILABLE, AgentErrorCode.CADDY_UNREACHABLE)
+                if err.code
+                in (
+                    AgentErrorCode.DOCKER_UNAVAILABLE,
+                    AgentErrorCode.CADDY_UNREACHABLE,
+                    AgentErrorCode.SOPS_UNAVAILABLE,
+                )
                 else AgentClientError
             )
             raise err_cls(
@@ -348,5 +357,60 @@ class AgentClient:
             op=AgentOp.SYNC_CADDY_ROUTE.value,
             timeout_seconds=timeout_seconds,
             params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def list_secret_keys(
+        self,
+        app_id: str,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 10.0,
+    ) -> dict[str, Any]:
+        """Return encrypted secret key metadata without decrypting secret values."""
+        params = ListSecretKeysParams(app_id=app_id)
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
+            op=AgentOp.LIST_SECRET_KEYS.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json"),
+        )
+        return self.call(req)
+
+    def upsert_secrets(
+        self,
+        params: UpsertSecretsParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 20.0,
+    ) -> dict[str, Any]:
+        """Write-only bulk merge-upsert of encrypted app secrets via the execution agent."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
+            op=AgentOp.UPSERT_SECRETS.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json"),
+        )
+        return self.call(req)
+
+    def delete_secret(
+        self,
+        params: DeleteSecretParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 20.0,
+    ) -> dict[str, Any]:
+        """Idempotently delete a single encrypted secret key via the execution agent."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
+            op=AgentOp.DELETE_SECRET.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json"),
         )
         return self.call(req)

@@ -34,7 +34,6 @@ from hub.agent.protocol import (
     SourceSpec,
     StopStackParams,
 )
-from hub.agent.secrets_provider import MissingRequiredSecretsError, NullSecretProvider
 from hub.api.errors import ErrorCode, HubAPIError
 from hub.api.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, decode_cursor, encode_cursor
 from hub.audit.service import record_event, record_failure_event
@@ -775,6 +774,7 @@ def _run_purge_worker(
                         "removed_networks": purge_res.get("removed_networks", []),
                         "removed_images": purge_res.get("removed_images", []),
                         "removed_project_dir": bool(purge_res.get("removed_project_dir", False)),
+                        "removed_secrets_file": bool(purge_res.get("removed_secrets_file", False)),
                     },
                 )
                 db.commit()
@@ -815,14 +815,31 @@ def dispatch_deployment(
 
     manifest = _parse_app_manifest(app_row)
     required_keys = (
-        [item.name for item in manifest.env.required_secrets]
+        sorted({item.name for item in manifest.env.required_secrets})
         if manifest.env is not None
         else []
     )
-    try:
-        NullSecretProvider().resolve_secrets(app_row.app_id, required_keys)
-    except MissingRequiredSecretsError as exc:
-        raise HubAPIError(ErrorCode.MANIFEST_VALIDATION_FAILED, str(exc)) from exc
+    if required_keys:
+        try:
+            secret_meta = agent_client.list_secret_keys(
+                app_row.app_id,
+                request_id=f"{owner_req_id}_sec"[:64],
+                actor_id=actor_user.id,
+            )
+        except AgentClientError as exc:
+            raise map_agent_error_to_hub_api_error(exc) from exc
+        if not secret_meta.get("sops_available") or not secret_meta.get("age_key_ready"):
+            raise HubAPIError(
+                ErrorCode.AGENT_UNAVAILABLE,
+                "Encrypted secrets backend (SOPS/age) is unavailable.",
+            )
+        configured = {str(k) for k in (secret_meta.get("configured_keys") or [])}
+        missing = sorted(set(required_keys) - configured)
+        if missing:
+            raise HubAPIError(
+                ErrorCode.MANIFEST_VALIDATION_FAILED,
+                f"Missing required secret(s): {', '.join(missing)}.",
+            )
 
     if app_row.source_type == "oci" and source_ref_override is not None:
         raise HubAPIError(
@@ -1135,6 +1152,7 @@ def dispatch_purge(
             "reason": payload.reason,
             "remove_images": payload.remove_images,
             "remove_project_dir": payload.remove_project_dir,
+            "remove_secrets": payload.remove_secrets,
         },
     )
     db.commit()
@@ -1145,6 +1163,7 @@ def dispatch_purge(
         remove_volumes=True,
         remove_images=payload.remove_images,
         remove_project_dir=payload.remove_project_dir,
+        remove_secrets=payload.remove_secrets,
     )
     try:
         executor.submit(
