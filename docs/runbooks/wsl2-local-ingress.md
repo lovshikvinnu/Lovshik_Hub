@@ -136,6 +136,8 @@ Once at least one route with `tls internal` is enabled, Caddy generates its loca
 | :--- | :--- | :--- |
 | `503 AGENT_UNAVAILABLE` (general) | `hub-agent` stopped, socket path mismatch, or Docker unreachable | Confirm `python -m hub.agent` is running, verify `HUB_AGENT_SOCKET_PATH` matches on both processes, and check `docker info`. |
 | `503 AGENT_UNAVAILABLE` (secrets / SOPS) | Missing `sops`, missing `keys.txt`, wrong permissions, symlinked key, or key inside forbidden dir | Verify `sops --version` exits 0, `keys.txt` is a regular file with `chmod 600` owned by the agent user outside the repo, and `HUB_SOPS_AGE_RECIPIENTS` is set. |
+| `503 AGENT_UNAVAILABLE` on `/logs` or `/logs/stream` | `hub-agent` stopped, stream pool full (`Retry-After: 5`), or fail-closed SOPS decryption error when `<app_id>.enc.yaml` exists | Check `hub-agent` status and `Retry-After` header; if `<app_id>.enc.yaml` exists, verify `age` key custody and decryption before retrying (logs fail closed when secret scrubbing cannot decrypt). |
+| `GET /api/v1/system/status` returns `200` with `status: "degraded"` | `hub-agent` unreachable (`agent_reachable: false`), Docker down, or a critical anomaly warning (`OOM_KILLED`, `RESTART_LOOP`, `HOST_MEMORY_PRESSURE`) | Intentional degraded-`200` contract so the UI stays visible. Check `/system` warnings panel and `hub-agent` logs. |
 | `404` on UI paths with `HUB_SERVE_UI=true` | `frontend/dist/index.html` has not been built yet | Run `cd frontend && npm run build` and restart `hub-api`. |
 | Login cookie not sent over HTTP | `HUB_COOKIE_SECURE` defaulted to `true` | Pass `HUB_COOKIE_SECURE=false` for local plain-HTTP `HUB_ENV=development` runs. |
 | `hub-caddy` fails to bind `80`/`443` | Windows service (IIS/HTTP.sys/other proxy) holds port | Set `HUB_CADDY_HTTP_PORT=8080` and `HUB_CADDY_HTTPS_PORT=8443` for `hub-caddy` and `hub-api`. |
@@ -147,3 +149,33 @@ Once at least one route with `tls internal` is enabled, Caddy generates its loca
 ## 7. Secrets Status (M3+)
 
 Apps declaring `env.required_secrets` in `hub-app.yaml` are now fully supported via `hub-agent` + **SOPS + age**. Configure write-only secret values in the **Secrets** tab of `/apps/<app_id>` (or `PUT /api/v1/apps/<app_id>/secrets`) before deploying. Deploy pre-flight checks missing key names via `list_secret_keys` without decrypting values.
+
+---
+
+## 8. M4 Observability, Guardrails & Caddy SSE Streaming
+
+### M4 `HUB_*` Environment Variables (Defaults)
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `HUB_MAX_MEMORY_MB` | `2048` | Tier-1 per-service memory ceiling (lowered from `4096` in M4). Existing higher overrides clamp downward safely. |
+| `HUB_DEFAULT_MEMORY_MB` | `512` | Default per-service memory limit when omitted from manifest/override. |
+| `HUB_ALLOW_CONTAINER_SWAP` | `false` | When `false`, sets `memswap_limit == mem_limit` to disable swap escape. |
+| `HUB_DEFAULT_PIDS_LIMIT` | `256` | Default per-service PIDs limit (`HUB_MAX_PIDS_LIMIT=1024`). |
+| `HUB_HOST_MEMORY_RESERVE_MB` | `1536` | Memory reserved for host OS / WSL2 / `hub-caddy` / `hub-agent`. |
+| `HUB_MEMORY_BUDGET_MODE` | `warn` | `warn` emits `HOST_MEMORY_PRESSURE` warnings; `enforce` blocks over-budget `deploy`/`start` with `409 STATE_OR_LOCK_CONFLICT`. |
+| `HUB_LOG_MAX_CONCURRENT_STREAMS` | `4` | Global `stream_logs` Unix-socket pool cap (isolated from RPC pool; per-app cap is `2`). |
+
+### Caddy Unbuffered SSE (`flush_interval -1`)
+
+When fronting `hub-api` behind Caddy for `/api/v1/apps/*/logs/stream`, configure `flush_interval -1` so SSE frames stream immediately without proxy buffering:
+
+```caddyfile
+handle /api/v1/apps/*/logs/stream {
+    reverse_proxy 127.0.0.1:8000 {
+        flush_interval -1
+    }
+}
+```
+
+The FastAPI endpoint also emits `X-Accel-Buffering: no` and `Cache-Control: no-cache, no-store, no-transform` and authenticates strictly via same-origin `HttpOnly` + `SameSite=Lax` cookies (never query-param tokens).

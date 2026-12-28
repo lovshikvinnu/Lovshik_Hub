@@ -1,10 +1,12 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { Boxes, FileText, Globe, LogOut, Server } from "lucide-react";
+import { Activity, Boxes, FileText, Globe, LogOut, Server } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
+import { HostTelemetryBar } from "./HostTelemetryBar";
 
 const NAV_ITEMS = [
   { to: "/apps", label: "Apps", icon: Boxes },
   { to: "/routes", label: "Routes", icon: Globe },
+  { to: "/system", label: "System", icon: Activity },
   { to: "/audit-logs", label: "Audit Logs", icon: FileText },
 ];
 
@@ -90,6 +92,8 @@ export function AppShell() {
             </button>
           </nav>
         </header>
+
+        <HostTelemetryBar />
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
           <Outlet />
