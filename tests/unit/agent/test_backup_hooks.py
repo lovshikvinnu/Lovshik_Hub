@@ -152,6 +152,46 @@ def test_extract_backup_manifest_spec_supports_existing_manifest_shape() -> None
     assert spec.pre_backup_hook is not None
     assert spec.pre_backup_hook.executable == "pg_dump"
 
+    # M5-T2 polish: non-string service (None) must fail cleanly instead of becoming "None".
+    with pytest.raises(HookValidationError):
+        extract_backup_manifest_spec(
+            {
+                "backup": {
+                    "strategy": "hook_plus_volume",
+                    "pre_backup_hook": {"service": None, "command": ["redis-cli", "SAVE"]},
+                }
+            }
+        )
+
+
+def test_sqlite3_attachments_path_allowed_quotes_and_prefix_collision_rejected() -> None:
+    # Benign path containing "attach" substring must be allowed.
+    ok_hook = validate_pre_backup_hook(
+        service="db",
+        executable="sqlite3",
+        args=["/data/attachments.db", ".backup /var/lib/app/backup/attachments.bak"],
+        backup_volume_mount_paths=MOUNTS,
+    )
+    assert ok_hook.args[0] == "/data/attachments.db"
+
+    # Quotes inside sqlite3 target path rejected.
+    with pytest.raises(HookValidationError):
+        validate_pre_backup_hook(
+            service="db",
+            executable="sqlite3",
+            args=["/data/app.db", ".backup '/var/lib/app/backup/a.bak'"],
+            backup_volume_mount_paths=MOUNTS,
+        )
+
+    # Prefix collision /var/lib/app/backup-evil rejected.
+    with pytest.raises(HookValidationError):
+        validate_pre_backup_hook(
+            service="db",
+            executable="sqlite3",
+            args=["/data/app.db", ".backup /var/lib/app/backup-evil/a.bak"],
+            backup_volume_mount_paths=MOUNTS,
+        )
+
 
 def test_backup_hooks_plane_separation_fresh_interpreter() -> None:
     code = (

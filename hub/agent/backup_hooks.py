@@ -38,7 +38,7 @@ _SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 _SHELL_META_TOKENS = (";", "|", "&", "`", "$(", ">", "<")
 _CRED_URI_RE = re.compile(r"(?i)://[^/\s]*:[^/\s]*@")
 _PASSWORD_DSN_RE = re.compile(r"(?i)\bpassword\s*=")
-_SQLITE_FORBIDDEN_TOKENS = (".shell", ".system", ".load", ".read", ".output", ".once", ".open", "attach", ";")
+_SQLITE_FORBIDDEN_DIRECTIVES = (".shell", ".system", ".load", ".read", ".output", ".once", ".open", "attach", ";")
 _REDIS_FORBIDDEN_COMMANDS = frozenset(
     {"EVAL", "EVALSHA", "CONFIG", "MODULE", "SCRIPT", "FLUSHALL", "FLUSHDB", "SLAVEOF", "REPLICAOF"}
 )
@@ -161,11 +161,12 @@ def _validate_sqlite3_args(args: tuple[str, ...], backup_mounts: tuple[str, ...]
     for arg in args:
         if arg.startswith("-"):
             raise HookValidationError("HOOK_FORBIDDEN_FLAG", "sqlite3 option flags are forbidden.")
-        lower = arg.lower()
-        for tok in _SQLITE_FORBIDDEN_TOKENS:
-            if tok in lower:
-                raise HookValidationError("HOOK_FORBIDDEN_DIRECTIVE", "Forbidden sqlite3 directive detected.")
+        if ";" in arg or "'" in arg or '"' in arg:
+            raise HookValidationError("HOOK_FORBIDDEN_DIRECTIVE", "Quotes and semicolons are forbidden in sqlite3 hooks.")
+
+    # Validate args[0] strictly as an absolute POSIX path (allows benign names like /data/attachments.db).
     _normalize_abs_posix(args[0], field_label="sqlite3 database path")
+
     backup_cmd = args[1]
     if not backup_cmd.startswith(".backup "):
         raise HookValidationError(
@@ -173,6 +174,9 @@ def _validate_sqlite3_args(args: tuple[str, ...], backup_mounts: tuple[str, ...]
             "sqlite3 second argument must start with '.backup '.",
         )
     target_path = backup_cmd[len(".backup ") :].strip()
+    target_lower = target_path.lower()
+    if any(tok in target_lower for tok in _SQLITE_FORBIDDEN_DIRECTIVES if tok != "attach"):
+        raise HookValidationError("HOOK_FORBIDDEN_DIRECTIVE", "Forbidden sqlite3 directive detected.")
     if not target_path or any(ch.isspace() for ch in target_path):
         raise HookValidationError(
             "HOOK_INVALID_SQLITE_ARGS",
@@ -426,7 +430,10 @@ def extract_backup_manifest_spec(
             strategy = raw_strat
         raw_hook = raw_backup.get("pre_backup_hook")
         if isinstance(raw_hook, Mapping):
-            service = str(raw_hook.get("service", ""))
+            raw_service = raw_hook.get("service")
+            if not isinstance(raw_service, str):
+                raise HookValidationError("HOOK_INVALID_SERVICE", "Hook service name must be a string.")
+            service = raw_service
             timeout_raw = raw_hook.get("timeout_s", 60)
             working_dir_raw = raw_hook.get("working_dir")
             if "command" in raw_hook and isinstance(raw_hook["command"], Sequence) and not isinstance(raw_hook["command"], (str, bytes)):

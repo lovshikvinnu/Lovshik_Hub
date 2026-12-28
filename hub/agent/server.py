@@ -23,6 +23,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from hub.agent.backup import BackupError
 from hub.agent.caddy import CaddyReloadError, CaddyUnreachableError, CaddyValidateError
 from hub.agent.compose import ComposeExecutionError, ComposePolicyError, StackLockError
 from hub.agent.docker_inspect import DockerInspector, DockerUnavailableError
@@ -35,15 +36,22 @@ from hub.agent.protocol import (
     AgentOp,
     AgentRequest,
     AgentResponse,
+    CheckBackupRepoParams,
     DeleteSecretParams,
     DeployStackParams,
+    GetBackupRepoStatusParams,
     GetTelemetryParams,
+    InitBackupRepoParams,
     InspectStackParams,
     ListSecretKeysParams,
     PingParams,
     ProtocolError,
+    PruneBackupsParams,
     PurgeStackParams,
     ReadLogsParams,
+    RestoreBackupParams,
+    RunBackupParams,
+    RunPreBackupHookParams,
     StopStackParams,
     StreamLogsParams,
     SyncCaddyRouteParams,
@@ -64,6 +72,16 @@ logger = logging.getLogger(__name__)
 _PEERCRED_STRUCT = struct.Struct("3i")
 _SNDTIMEO_STRUCT = struct.Struct("ll")
 _STREAM_SEND_TIMEOUT_S = 5
+_BACKUP_EXCLUSIVE_OPS = frozenset(
+    {
+        AgentOp.INIT_BACKUP_REPO.value,
+        AgentOp.RUN_PRE_BACKUP_HOOK.value,
+        AgentOp.RUN_BACKUP.value,
+        AgentOp.PRUNE_BACKUPS.value,
+        AgentOp.CHECK_BACKUP_REPO.value,
+        AgentOp.RESTORE_BACKUP.value,
+    }
+)
 
 
 class AgentAlreadyRunningError(RuntimeError):
@@ -222,6 +240,7 @@ class AgentServer:
         secret_provider: Any | None = None,
         log_collector: Any | None = None,
         telemetry_collector: Any | None = None,
+        backup_manager: Any | None = None,
     ) -> None:
         self.config = config
         self._inspector = DockerInspector() if inspector is None else inspector
@@ -230,6 +249,7 @@ class AgentServer:
         self._secret_provider = secret_provider
         self._log_collector = log_collector
         self._telemetry_collector = telemetry_collector
+        self._backup_manager = backup_manager
         self._lock_fd: int | None = None
         self._listen_sock: socket.socket | None = None
         self._socket_identity: tuple[int, int] | None = None
@@ -238,12 +258,16 @@ class AgentServer:
         # - pre_read reads the initial frame with a 2.0s timeout before touching RPC or stream pools.
         # - _rpc_semaphore / _rpc_executor serve short RPCs exclusively.
         # - _stream_semaphore / _stream_executor serve live stream_logs exclusively.
+        # - _backup_semaphore(1) / _backup_executor serialize backup/hook/prune/check/restore ops.
         pre_read_cap = config.max_concurrent_connections + config.max_concurrent_streams + 16
         self._pre_read_semaphore = threading.BoundedSemaphore(pre_read_cap)
         self._rpc_semaphore = threading.BoundedSemaphore(config.max_concurrent_connections)
         # Backwards-compatible alias for legacy unit tests inspecting the RPC semaphore.
         self._conn_semaphore = self._rpc_semaphore
         self._stream_semaphore = threading.BoundedSemaphore(config.max_concurrent_streams)
+        self._backup_semaphore = threading.BoundedSemaphore(1)
+        self._backup_busy_lock = threading.Lock()
+        self._backup_busy = False
         self._effective_per_app_stream_cap = min(
             config.max_streams_per_app,
             config.max_concurrent_streams,
@@ -253,6 +277,7 @@ class AgentServer:
         self._pre_read_executor: ThreadPoolExecutor | None = None
         self._rpc_executor: ThreadPoolExecutor | None = None
         self._stream_executor: ThreadPoolExecutor | None = None
+        self._backup_executor: ThreadPoolExecutor | None = None
 
     def bind(self) -> None:
         """Acquire lock, validate directories, handle stale socket, and bind securely."""
@@ -322,6 +347,10 @@ class AgentServer:
             self._stream_executor.shutdown(wait=True, cancel_futures=False)
             self._stream_executor = None
 
+        if self._backup_executor is not None:
+            self._backup_executor.shutdown(wait=True, cancel_futures=False)
+            self._backup_executor = None
+
         if self._rpc_executor is not None:
             self._rpc_executor.shutdown(wait=True, cancel_futures=False)
             self._rpc_executor = None
@@ -374,6 +403,10 @@ class AgentServer:
         self._stream_executor = ThreadPoolExecutor(
             max_workers=self.config.max_concurrent_streams,
             thread_name_prefix="hub-agent-stream",
+        )
+        self._backup_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="hub-agent-backup",
         )
         try:
             while not self._stop_event.is_set():
@@ -493,12 +526,83 @@ class AgentServer:
 
             if request.op == AgentOp.STREAM_LOGS.value:
                 handed_off = self._route_stream_request(conn, request, started)
+            elif request.op in _BACKUP_EXCLUSIVE_OPS:
+                handed_off = self._route_backup_request(conn, request, started)
             else:
                 handed_off = self._route_rpc_request(conn, request, started)
         finally:
             if not handed_off:
                 self._safe_close_conn(conn)
             self._pre_read_semaphore.release()
+
+    def _is_backup_busy(self) -> bool:
+        with self._backup_busy_lock:
+            return self._backup_busy
+
+    def _route_backup_request(
+        self,
+        conn: socket.socket,
+        request: AgentRequest,
+        started: float,
+    ) -> bool:
+        if self._backup_manager is None:
+            response = AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.UNSUPPORTED_OPERATION,
+                    phase="preflight",
+                    retryable=False,
+                    message=f"Operation is not supported: {request.op}",
+                ),
+            )
+            self._try_write_response(conn, response)
+            return False
+
+        if self._backup_executor is None or not self._backup_semaphore.acquire(blocking=False):
+            response = AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.LOCK_HELD,
+                    phase="preflight",
+                    retryable=True,
+                    message="Another backup, hook, or restore operation is currently running.",
+                    details={"retry_after_s": 10},
+                ),
+            )
+            self._try_write_response(conn, response)
+            self._safe_close_conn(conn)
+            return True
+
+        with self._backup_busy_lock:
+            self._backup_busy = True
+        try:
+            self._backup_executor.submit(self._run_backup_guarded, conn, request, started)
+            return True
+        except Exception:
+            logger.exception("Failed to submit backup request to executor.")
+            with self._backup_busy_lock:
+                self._backup_busy = False
+            self._backup_semaphore.release()
+            return False
+
+    def _run_backup_guarded(
+        self,
+        conn: socket.socket,
+        request: AgentRequest,
+        started: float,
+    ) -> None:
+        try:
+            response = self._dispatch(request, started)
+            self._try_write_response(conn, response)
+        finally:
+            self._safe_close_conn(conn)
+            with self._backup_busy_lock:
+                self._backup_busy = False
+            self._backup_semaphore.release()
 
     def _route_rpc_request(
         self,
@@ -1006,6 +1110,200 @@ class AgentServer:
                     result=result,
                 )
 
+            if request.op == AgentOp.GET_BACKUP_REPO_STATUS.value and self._backup_manager is not None:
+                try:
+                    GetBackupRepoStatusParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for get_backup_repo_status.",
+                        ),
+                    )
+                result = self._backup_manager.get_repo_status(repo_busy=self._is_backup_busy())
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.INIT_BACKUP_REPO.value and self._backup_manager is not None:
+                try:
+                    init_params = InitBackupRepoParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for init_backup_repo.",
+                        ),
+                    )
+                result = self._backup_manager.init_repo(confirm_init=init_params.confirm_init)
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.RUN_PRE_BACKUP_HOOK.value and self._backup_manager is not None:
+                try:
+                    hook_params = RunPreBackupHookParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for run_pre_backup_hook.",
+                        ),
+                    )
+                result = self._backup_manager.run_pre_backup_hook(
+                    app_id=hook_params.app_id,
+                    service=hook_params.service,
+                    executable=hook_params.executable,
+                    args=hook_params.args,
+                    timeout_s=hook_params.timeout_s,
+                    working_dir=hook_params.working_dir,
+                    backup_volume_mount_paths=hook_params.backup_volume_mount_paths,
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.RUN_BACKUP.value and self._backup_manager is not None:
+                try:
+                    bkp_params = RunBackupParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for run_backup.",
+                        ),
+                    )
+                result = self._backup_manager.run_backup(
+                    backup_id=bkp_params.backup_id,
+                    layer=bkp_params.layer,
+                    app_id=bkp_params.app_id,
+                    staging_subdir=bkp_params.staging_subdir,
+                    volumes=bkp_params.volumes,
+                    tags=bkp_params.tags,
+                    consistency_mode=bkp_params.consistency_mode,
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.PRUNE_BACKUPS.value and self._backup_manager is not None:
+                try:
+                    prune_params = PruneBackupsParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for prune_backups.",
+                        ),
+                    )
+                result = self._backup_manager.prune_backups(
+                    keep_last=prune_params.keep_last,
+                    keep_daily=prune_params.keep_daily,
+                    keep_weekly=prune_params.keep_weekly,
+                    keep_monthly=prune_params.keep_monthly,
+                    dry_run=prune_params.dry_run,
+                    confirm_prune=prune_params.confirm_prune,
+                    tags=prune_params.tags,
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.CHECK_BACKUP_REPO.value and self._backup_manager is not None:
+                try:
+                    chk_params = CheckBackupRepoParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for check_backup_repo.",
+                        ),
+                    )
+                result = self._backup_manager.check_repo(
+                    read_data_subset=chk_params.read_data_subset,
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.RESTORE_BACKUP.value and self._backup_manager is not None:
+                try:
+                    res_params = RestoreBackupParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for restore_backup.",
+                        ),
+                    )
+                result = self._backup_manager.restore_backup(
+                    restore_job_id=res_params.restore_job_id,
+                    snapshot_id=res_params.snapshot_id,
+                    target_layer=res_params.target_layer,
+                    mode=res_params.mode,
+                    app_id=res_params.app_id,
+                    target_volumes=res_params.target_volumes,
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
             return AgentResponse(
                 request_id=request.request_id,
                 ok=False,
@@ -1015,6 +1313,19 @@ class AgentServer:
                     phase="preflight",
                     retryable=False,
                     message=f"Operation is not supported: {request.op}",
+                ),
+            )
+        except BackupError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=_elapsed_ms(),
+                error=AgentErrorPayload(
+                    code=exc.code,
+                    phase=exc.phase,
+                    retryable=exc.retryable,
+                    message=str(exc),
+                    details=exc.details,
                 ),
             )
         except CaddyUnreachableError as exc:
