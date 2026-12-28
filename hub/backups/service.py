@@ -1742,6 +1742,7 @@ class BackupCoordinator:
                 self._last_prune_removed_count = removed_count
                 self._last_prune_summary = summary_text
         except Exception:
+            logger.exception("Retention prune failed.")
             now = _utcnow()
             with self._state_lock:
                 self._last_prune_at = now
@@ -2005,10 +2006,25 @@ class BackupCoordinator:
                         request_id=request_id or f"insp-{rst_id[:8]}",
                         actor_id=actor_id,
                     )
-                    running_state = str(insp.get("actual_state") or "")
+                    app_entry: dict[str, Any] = insp
+                    if isinstance(insp.get("apps"), list):
+                        matching = next(
+                            (
+                                a
+                                for a in insp["apps"]
+                                if isinstance(a, dict) and a.get("app_id") == app_slug
+                            ),
+                            None,
+                        )
+                        app_entry = matching if matching is not None else {}
+                    running_state = str(
+                        app_entry.get("derived_actual_state")
+                        or app_entry.get("actual_state")
+                        or ""
+                    )
                     has_running_container = any(
                         isinstance(c, dict) and str(c.get("state") or "").lower() == "running"
-                        for c in (insp.get("containers") or [])
+                        for c in (app_entry.get("containers") or [])
                     )
                     if running_state in (
                         AppActualState.RUNNING_HEALTHY.value,

@@ -317,7 +317,7 @@ def test_layer2_backup_helper_hardening_volume_checks_and_cleanup(tmp_path: Path
     assert kw["security_opt"] == ["no-new-privileges:true"]
     assert kw["mem_limit"] == "128m"
     assert kw["memswap_limit"] == "128m"
-    assert kw["cpus"] == 1.0
+    assert kw["nano_cpus"] == 1_000_000_000
     assert kw["pids_limit"] == 64
     assert kw["volumes"]["akira_data"]["mode"] == "ro"
 
@@ -331,6 +331,79 @@ def test_layer2_backup_helper_hardening_volume_checks_and_cleanup(tmp_path: Path
     with pytest.raises(BackupError) as exc_info:
         mgr_bad.run_backup(backup_id="bkp-bad", layer="layer2", app_id="akira", volumes=["akira_data"])
     assert exc_info.value.code is AgentErrorCode.SECURITY_VIOLATION
+
+
+def test_verify_app_volumes_resolves_compose_prefixed_volume_name(tmp_path: Path) -> None:
+    class NotFound(Exception):
+        __module__ = "docker.errors"
+
+    class _Vols:
+        def __init__(self, compose_vol_label: str | None = "app_data") -> None:
+            self._compose_vol_label = compose_vol_label
+
+        def get(self, name: str):
+            if name == "hub-akira_app_data":
+                labels = {LABEL_MANAGED: "true", LABEL_APP_ID: "akira"}
+                if self._compose_vol_label is not None:
+                    labels["com.docker.compose.volume"] = self._compose_vol_label
+                return SimpleNamespace(attrs={"Driver": "local", "Labels": labels})
+            raise NotFound(f"volume {name} not found")
+
+    mgr, _, _, _, _ = _make_manager(tmp_path)
+    resolved = mgr._verify_app_volumes(SimpleNamespace(volumes=_Vols("app_data")), "akira", ["app_data"])
+    assert resolved == ["hub-akira_app_data"]
+
+    with pytest.raises(BackupError) as exc_info:
+        mgr._verify_app_volumes(SimpleNamespace(volumes=_Vols("other_vol")), "akira", ["app_data"])
+    assert exc_info.value.code is AgentErrorCode.SECURITY_VIOLATION
+
+
+def test_create_extract_helper_sets_stdin_once_true() -> None:
+    from hub.agent.backup import _create_extract_helper_container
+
+    captured_cfg: dict[str, Any] = {}
+    captured_hc: dict[str, Any] = {}
+
+    class _Api:
+        def create_host_config(self, **kwargs: Any):
+            captured_hc.update(kwargs)
+            return {"HostConfig": True}
+
+        def create_container_config(self, **kwargs: Any):
+            return dict(kwargs)
+
+        def create_container_from_config(self, cfg: dict[str, Any]):
+            captured_cfg.update(cfg)
+            return {"Id": "cid-123"}
+
+    class _Conts:
+        def get(self, cid: str):
+            return SimpleNamespace(id=cid)
+
+    client = SimpleNamespace(api=_Api(), containers=_Conts())
+    helper = _create_extract_helper_container(
+        client,
+        image="busybox:1.36",
+        command=["tar", "-xf", "-", "-C", "/restore-dst", "--no-same-owner"],
+        verified_vols=["hub-akira_data"],
+        hardened_kwargs={
+            "network_mode": "none",
+            "read_only": True,
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "mem_limit": "128m",
+            "memswap_limit": "128m",
+            "nano_cpus": 1_000_000_000,
+            "pids_limit": 64,
+            "tmpfs": {"/restore-dst": "rw,size=1m,noexec,nosuid,nodev"},
+            "labels": {"lovshik.hub.ephemeral_backup": "true"},
+        },
+    )
+    assert helper.id == "cid-123"
+    assert captured_cfg["StdinOnce"] is True
+    assert captured_cfg["stdin_open"] is True
+    assert captured_hc["binds"] == ["hub-akira_data:/restore-dst/hub-akira_data:rw"]
+    assert captured_hc["nano_cpus"] == 1_000_000_000
 
 
 def test_pre_backup_hook_exec_redaction_timeout_and_fail_closed(tmp_path: Path) -> None:

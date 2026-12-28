@@ -67,7 +67,7 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health || exit 1"]
       interval: 2s
-      timeout: 2s
+      timeout: 1s
       retries: 10
       start_period: 1s
 volumes:
@@ -92,7 +92,7 @@ runtime:
     cpus: 0.5
 healthcheck:
   path: /health
-  interval_seconds: 2
+  interval_seconds: 5
   timeout_seconds: 2
   retries: 10
   start_period_seconds: 1
@@ -159,6 +159,26 @@ def _wait_restore(client: TestClient, restore_id: str, timeout_s: float = 120.0)
     raise AssertionError(f"Restore {restore_id} timed out.")
 
 
+def _wait_status_advance(
+    client: TestClient,
+    *,
+    running_key: str,
+    ts_key: str,
+    previous_ts: str | None,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        r = client.get("/api/v1/backups/status")
+        assert r.status_code == 200
+        st = r.json()
+        cur_ts = st.get(ts_key)
+        if not st.get(running_key) and cur_ts is not None and cur_ts != previous_ts:
+            return st
+        time.sleep(0.25)
+    raise AssertionError(f"Timed out waiting for {ts_key} to advance past {previous_ts!r}.")
+
+
 def _assert_no_leaks(payload: Any) -> None:
     text = json.dumps(payload, default=str) if not isinstance(payload, str) else payload
     assert RESTIC_PW_SECRET not in text, "Restic password leaked!"
@@ -193,13 +213,13 @@ def _cleanup_m5e2e_docker() -> None:
     if nets:
         subprocess.run(["docker", "network", "rm", *nets], capture_output=True, check=False)
     imgs = subprocess.run(
-        ["docker", "images", "-q", "lovshik-hub/m5e2e/*"],
+        ["docker", "images", "-q", "--filter", "reference=lovshik-hub/m5e2e/*"],
         capture_output=True,
         text=True,
         check=False,
     ).stdout.split()
     if imgs:
-        subprocess.run(["docker", "rmi", "-f", *imgs], capture_output=True, check=False)
+        subprocess.run(["docker", "rmi", "-f", *set(imgs)], capture_output=True, check=False)
 
 
 def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
@@ -212,6 +232,7 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
     db_url = f"sqlite:///{db_file}"
     projects_root = tmp_path / "projects"
     runtime_dir = tmp_path / "runtime"
+    git_keys_dir = tmp_path / "git_keys"
     sock_dir = tmp_path / "sock"
     cfg_dir = tmp_path / "config"
     secrets_dir = cfg_dir / "secrets"
@@ -224,6 +245,7 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
     for d, mode in (
         (projects_root, 0o700),
         (runtime_dir, 0o700),
+        (git_keys_dir, 0o700),
         (sock_dir, 0o700),
         (secrets_dir, 0o750),
         (caddy_dir, 0o750),
@@ -246,11 +268,17 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
     src_repo = tmp_path / "m5e2e-git"
     src_repo.mkdir()
     (src_repo / "compose.yaml").write_text(M5_COMPOSE, encoding="utf-8")
+    (src_repo / "init.sql").write_text(
+        "CREATE TABLE IF NOT EXISTS items(k TEXT PRIMARY KEY, v TEXT);\n"
+        "INSERT OR REPLACE INTO items VALUES ('seed', 'm5-ok');\n",
+        encoding="utf-8",
+    )
     (src_repo / "Dockerfile").write_text(
         "FROM alpine:3.20\n"
         "RUN apk add --no-cache sqlite busybox-extras\n"
+        "COPY init.sql /init.sql\n"
         "RUN mkdir -p /www /data && printf 'ok' > /www/health\n"
-        "CMD [\"sh\", \"-c\", \"sqlite3 /data/app.db 'CREATE TABLE IF NOT EXISTS items(k TEXT PRIMARY KEY, v TEXT); INSERT OR REPLACE INTO items VALUES(\\\"seed\\\", \\\"m5-ok\\\");' && exec httpd -f -p 8000 -h /www\"]\n",
+        'CMD ["sh", "-c", "sqlite3 /data/app.db < /init.sql && exec httpd -f -p 8000 -h /www"]\n',
         encoding="utf-8",
     )
     subprocess.run(["git", "init", str(src_repo)], check=True, capture_output=True)
@@ -317,12 +345,20 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
     git_adapter._projects_root = projects_root  # type: ignore[attr-defined]
     stack_mgr = StackManager(
         projects_root=projects_root,
-        runtime_dir=runtime_dir,
+        agent_runtime_dir=runtime_dir,
+        git_keys_dir=git_keys_dir,
         git_source=git_adapter,  # type: ignore[arg-type]
         secret_provider=sops_provider,
         secret_lock=secret_lock,
         log_redactor=redactor,
         inspector=inspector,
+        default_memory_mb=settings.default_memory_mb,
+        max_memory_mb=settings.max_memory_mb,
+        default_cpus=settings.default_cpus,
+        max_cpus=settings.max_cpus,
+        default_pids_limit=settings.default_pids_limit,
+        max_pids_limit=settings.max_pids_limit,
+        allow_container_swap=settings.allow_container_swap,
     )
     telemetry = TelemetryCollector(
         data_dir=tmp_path,
@@ -371,8 +407,10 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
             assert init_r.status_code == 200 and init_r.json()["initialized"] is True
 
             # 4. Register, upsert SOPS secret, deploy m5e2e
-            assert client.post("/api/v1/apps", headers=headers, json={"manifest_yaml": M5_MANIFEST_TMPL, "compose_yaml": M5_COMPOSE}).status_code == 201
-            assert client.put("/api/v1/apps/m5e2e/secrets", headers=headers, json={"secrets": {"APP_SECRET": APP_SOPS_SECRET}, "reason": "e2e"}).status_code == 200
+            reg_r = client.post("/api/v1/apps", headers=headers, json={"manifest_yaml": M5_MANIFEST_TMPL, "compose_yaml": M5_COMPOSE})
+            assert reg_r.status_code == 201, reg_r.text
+            sec_r = client.put("/api/v1/apps/m5e2e/secrets", headers=headers, json={"secrets": {"APP_SECRET": APP_SOPS_SECRET}, "reason": "e2e"})
+            assert sec_r.status_code == 200, sec_r.text
             dep = client.post("/api/v1/apps/m5e2e/deploy", headers=headers)
             assert dep.status_code == 202
             dep_id = dep.json()["deployment_id"]
@@ -383,12 +421,33 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
                     assert d["status"] == "succeeded", d
                     break
                 time.sleep(0.5)
+            else:
+                raise AssertionError(f"Deployment {dep_id} timed out.")
 
             # 5. Layer 1 backup (staging cleaned up, keys excluded)
             l1_id = client.post("/api/v1/backups", headers=headers, json={"layer": "layer1"}).json()["backups"][0]["id"]
             l1 = _wait_backup(client, l1_id)
             assert l1["status"] == "succeeded", l1
             assert not (staging_dir / l1_id).exists()
+            ls_env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": os.environ.get("HOME", ""),
+                "RESTIC_REPOSITORY": str(restic_repo),
+                "RESTIC_PASSWORD_FILE": str(pw_file),
+            }
+            ls_res = subprocess.run(
+                ["restic", "ls", l1["restic_snapshot_id"]],
+                env=ls_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            ls_out = ls_res.stdout
+            assert "hub.db" in ls_out
+            assert "manifest.json" in ls_out
+            assert "m5e2e.enc.yaml" in ls_out
+            assert "keys.txt" not in ls_out
+            assert "/password" not in ls_out
 
             # 6. Layer 2 blocked before approval -> approve -> succeeds
             assert client.post("/api/v1/backups", headers=headers, json={"layer": "layer2", "app_id": "m5e2e"}).status_code == 409
@@ -411,9 +470,15 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
                 db.commit()
 
             # 8. Check repo & drills & stage + offline DR cutover into isolated dir
+            prev_check_ts = client.get("/api/v1/backups/status").json().get("last_check_at")
             assert client.post("/api/v1/backups/check", headers=headers, json={"read_data_subset": "all"}).status_code == 202
-            time.sleep(2.0)
-            assert client.get("/api/v1/backups/status").json()["last_check_ok"] is True
+            chk_st = _wait_status_advance(
+                client,
+                running_key="check_running",
+                ts_key="last_check_at",
+                previous_ts=prev_check_ts,
+            )
+            assert chk_st["last_check_ok"] is True, chk_st
 
             l1_drill = _wait_restore(client, client.post(f"/api/v1/backups/{l1_id}/restore", headers=headers, json={"mode": "drill", "reason": "e2e"}).json()["id"])
             assert l1_drill["status"] == "succeeded" and l1_drill["verification"]["integrity_check"] == "ok"
@@ -435,7 +500,27 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
             assert pw_file.read_text(encoding="utf-8") == RESTIC_PW_SECRET
             assert "AGE-SECRET-KEY-" in age_key.read_text(encoding="utf-8")
 
-            # 9. Layer 2 live restore verifies seeded sqlite data returns
+            # 9. Mutate/corrupt volume data -> Layer 2 live restore -> verify original SQLite data + .bak recovered!
+            running_cids = subprocess.run(
+                ["docker", "ps", "-q", "--filter", "label=lovshik.hub.app_id=m5e2e"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.split()
+            assert len(running_cids) == 1, f"Expected 1 running m5e2e container, got {running_cids}"
+            subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    running_cids[0],
+                    "sh",
+                    "-c",
+                    "rm -f /data/app.db.bak && sqlite3 /data/app.db \"DELETE FROM items; INSERT INTO items VALUES ('seed', 'corrupted');\"",
+                ],
+                check=True,
+                capture_output=True,
+            )
+
             l2_live = _wait_restore(
                 client,
                 client.post(
@@ -451,12 +536,77 @@ def test_e2e_m5_live_full_stack(tmp_path: Path) -> None:
                     },
                 ).json()["id"],
             )
-            assert l2_live["status"] == "succeeded" and l2_live["safety_backup_id"] is not None
+            assert l2_live["status"] == "succeeded" and l2_live["safety_backup_id"] is not None, l2_live
 
-            # 10. Prune dry-run + live
+            # Inspect restored volume using a read-only ephemeral --network none container.
+            restored_vols = subprocess.run(
+                ["docker", "volume", "ls", "-q", "--filter", "label=lovshik.hub.app_id=m5e2e"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.split()
+            assert len(restored_vols) == 1, f"Expected 1 m5e2e volume, got {restored_vols}"
+            img_tag = subprocess.run(
+                ["docker", "images", "-q", "--filter", "reference=lovshik-hub/m5e2e/*"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.split()[0]
+            verify_out = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "-v",
+                    f"{restored_vols[0]}:/data:ro",
+                    img_tag,
+                    "sh",
+                    "-c",
+                    "test -f /data/app.db.bak && sqlite3 /data/app.db.bak \"SELECT v FROM items WHERE k='seed';\"",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            assert verify_out == "m5-ok", f"Unexpected restored DB value: {verify_out!r}"
+
+            # 10. Prune dry-run + live destructive prune
+            prev_prune_ts = client.get("/api/v1/backups/status").json().get("last_prune_at")
             assert client.post("/api/v1/backups/prune", headers=headers, json={"dry_run": True}).status_code == 202
-            time.sleep(1.5)
-            assert client.get("/api/v1/backups/status").json()["last_prune_dry_run"] is True
+            pr_dry_st = _wait_status_advance(
+                client,
+                running_key="prune_running",
+                ts_key="last_prune_at",
+                previous_ts=prev_prune_ts,
+            )
+            assert pr_dry_st["last_prune_dry_run"] is True and pr_dry_st["last_prune_ok"] is True, pr_dry_st
+
+            assert (
+                client.post(
+                    "/api/v1/backups/prune",
+                    headers=headers,
+                    json={
+                        "keep_last": 1,
+                        "keep_daily": 0,
+                        "keep_weekly": 0,
+                        "keep_monthly": 0,
+                        "dry_run": False,
+                        "confirm_prune": True,
+                        "tags": ["layer2", "app:m5e2e"],
+                        "reason": "e2e prune",
+                    },
+                ).status_code
+                == 202
+            )
+            pr_live_st = _wait_status_advance(
+                client,
+                running_key="prune_running",
+                ts_key="last_prune_at",
+                previous_ts=pr_dry_st["last_prune_at"],
+            )
+            assert pr_live_st["last_prune_dry_run"] is False and pr_live_st["last_prune_ok"] is True
 
             # 11. Zero-leakage audit
             with sf() as db:

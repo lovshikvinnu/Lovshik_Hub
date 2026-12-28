@@ -607,6 +607,59 @@ class _HookExecResult:
     truncated: bool
 
 
+def _create_extract_helper_container(
+    client: Any,
+    *,
+    image: str,
+    command: list[str],
+    verified_vols: list[str],
+    hardened_kwargs: dict[str, Any],
+) -> Any:
+    """Create the hardened restore extract helper with ``StdinOnce=True`` on real Docker.
+
+    ``docker-py``'s ``containers.create(stdin_open=True)`` leaves ``StdinOnce: false``,
+    causing Docker Engine to keep stdin open after client socket half-close and hanging
+    ``tar -xf -`` indefinitely. Setting ``StdinOnce=True`` guarantees clean EOF delivery.
+    """
+    api = getattr(client, "api", None)
+    if (
+        api is not None
+        and callable(getattr(api, "create_host_config", None))
+        and callable(getattr(api, "create_container_config", None))
+        and callable(getattr(api, "create_container_from_config", None))
+    ):
+        host_cfg = api.create_host_config(
+            network_mode=hardened_kwargs["network_mode"],
+            read_only=hardened_kwargs["read_only"],
+            cap_drop=hardened_kwargs["cap_drop"],
+            security_opt=hardened_kwargs["security_opt"],
+            mem_limit=hardened_kwargs["mem_limit"],
+            memswap_limit=hardened_kwargs["memswap_limit"],
+            nano_cpus=hardened_kwargs["nano_cpus"],
+            pids_limit=hardened_kwargs["pids_limit"],
+            tmpfs=hardened_kwargs["tmpfs"],
+            binds=[f"{v}:/restore-dst/{v}:rw" for v in verified_vols],
+        )
+        cfg = api.create_container_config(
+            image=image,
+            command=command,
+            stdin_open=True,
+            volumes=[f"/restore-dst/{v}" for v in verified_vols],
+            labels=hardened_kwargs["labels"],
+            host_config=host_cfg,
+        )
+        cfg["StdinOnce"] = True
+        created = api.create_container_from_config(cfg)
+        return client.containers.get(created["Id"])
+
+    return client.containers.create(
+        command=command,
+        stdin_open=True,
+        detach=True,
+        **hardened_kwargs,
+    )
+
+
 class BackupManager:
     """Boot-resilient execution-plane Restic backup, hook, retention, and restore manager."""
 
@@ -1183,32 +1236,48 @@ class BackupManager:
             )
         verified: list[str] = []
         for vol_name in sorted(set(volume_names)):
-            try:
-                vol = client.volumes.get(vol_name)
-            except Exception as exc:
-                if _is_docker_not_found(exc):
-                    raise BackupError(
-                        f"Declared Docker volume '{vol_name}' does not exist.",
-                        code=AgentErrorCode.VALIDATION_ERROR,
-                        phase="preflight",
-                    ) from exc
-                raise
+            candidates = (vol_name,) if vol_name.startswith(f"hub-{app_id}_") else (vol_name, f"hub-{app_id}_{vol_name}")
+            vol: Any = None
+            resolved_name = vol_name
+            for cand in candidates:
+                try:
+                    vol = client.volumes.get(cand)
+                    resolved_name = cand
+                    break
+                except Exception as exc:
+                    if _is_docker_not_found(exc):
+                        continue
+                    raise
+            if vol is None:
+                raise BackupError(
+                    f"Declared Docker volume '{vol_name}' does not exist.",
+                    code=AgentErrorCode.VALIDATION_ERROR,
+                    phase="preflight",
+                )
             attrs = getattr(vol, "attrs", None) if isinstance(getattr(vol, "attrs", None), dict) else {}
             driver = str(attrs.get("Driver") or "").lower()
             labels = attrs.get("Labels") if isinstance(attrs.get("Labels"), dict) else {}
             if driver != "local":
                 raise BackupError(
-                    f"Volume '{vol_name}' uses unsupported driver '{driver}'.",
+                    f"Volume '{resolved_name}' uses unsupported driver '{driver}'.",
                     code=AgentErrorCode.SECURITY_VIOLATION,
                     phase="preflight",
                 )
             if labels.get(LABEL_MANAGED) != "true" or labels.get(LABEL_APP_ID) != app_id:
                 raise BackupError(
-                    f"Volume '{vol_name}' is not labeled for app '{app_id}'.",
+                    f"Volume '{resolved_name}' is not labeled for app '{app_id}'.",
                     code=AgentErrorCode.SECURITY_VIOLATION,
                     phase="preflight",
                 )
-            verified.append(vol_name)
+            if resolved_name != vol_name:
+                compose_vol = labels.get("com.docker.compose.volume")
+                if compose_vol is not None and compose_vol != vol_name:
+                    raise BackupError(
+                        f"Volume '{resolved_name}' compose volume label does not match '{vol_name}'.",
+                        code=AgentErrorCode.SECURITY_VIOLATION,
+                        phase="preflight",
+                    )
+            verified.append(resolved_name)
         return verified
 
     def _extract_backup_summary(self, raw_stdout: bytes | str) -> tuple[str, int, int]:
@@ -1321,7 +1390,7 @@ class BackupManager:
                     security_opt=["no-new-privileges:true"],
                     mem_limit="128m",
                     memswap_limit="128m",
-                    cpus=1.0,
+                    nano_cpus=1_000_000_000,
                     pids_limit=64,
                     tmpfs={"/backup-src": "ro,size=1m,noexec,nosuid,nodev"},
                     volumes=binds,
@@ -1818,7 +1887,7 @@ class BackupManager:
                     "security_opt": ["no-new-privileges:true"],
                     "mem_limit": "128m",
                     "memswap_limit": "128m",
-                    "cpus": 1.0,
+                    "nano_cpus": 1_000_000_000,
                     "pids_limit": 64,
                     "tmpfs": {"/restore-dst": "rw,size=1m,noexec,nosuid,nodev"},
                     "volumes": rw_binds,
@@ -1849,11 +1918,12 @@ class BackupManager:
                         )
 
                 # Pass 2b: extract validated tar stream into rw target volumes.
-                extract_helper = client.containers.create(
+                extract_helper = _create_extract_helper_container(
+                    client,
+                    image=self._helper_image,
                     command=["tar", "-xf", "-", "-C", "/restore-dst", "--no-same-owner"],
-                    stdin_open=True,
-                    detach=True,
-                    **hardened_kwargs,
+                    verified_vols=verified_vols,
+                    hardened_kwargs=hardened_kwargs,
                 )
                 sock = extract_helper.attach_socket(params={"stdin": 1, "stream": 1})
                 extract_helper.start()

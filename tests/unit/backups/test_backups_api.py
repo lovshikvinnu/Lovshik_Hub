@@ -649,8 +649,17 @@ def test_check_prune_restore_modes_safety_backup_and_system_status(tmp_path: Pat
             assert st_real["last_prune_removed_count"] == 1
 
             # Layer 2 live restore rejects when actual_state='failed' yet a container is still 'running'.
+            # Uses real DockerInspector.inspect_stack() {"apps": [...]} payload shape!
             def _inspect_running_failed(_params: Any, **_kwargs: Any) -> dict[str, Any]:
-                return {"actual_state": "failed", "containers": [{"name": "web", "state": "running"}]}
+                return {
+                    "apps": [
+                        {
+                            "app_id": "novak",
+                            "derived_actual_state": "failed",
+                            "containers": [{"name": "web", "state": "running"}],
+                        }
+                    ]
+                }
 
             agent.inspect_stack = _inspect_running_failed  # type: ignore[method-assign]
             blocked_live = client.post(

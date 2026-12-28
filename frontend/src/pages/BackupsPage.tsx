@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -113,17 +113,14 @@ export function BackupsPage() {
 
   const backupsQuery = useQuery({
     queryKey: ["backups-list", layerFilter, appFilter, statusFilter, triggerFilter],
-    queryFn: () => {
-      setExtraBackups([]);
-      setBackupsCursor(null);
-      return backupsApi.listBackups({
+    queryFn: () =>
+      backupsApi.listBackups({
         layer: layerFilter || undefined,
         app_id: appFilter.trim() || undefined,
         status: statusFilter || undefined,
         trigger_type: triggerFilter || undefined,
         limit: 20,
-      });
-    },
+      }),
     refetchIntervalInBackground: false,
     refetchInterval: (q) => {
       const hasActive = (q.state.data?.items ?? []).some(
@@ -133,13 +130,14 @@ export function BackupsPage() {
     },
   });
 
+  useEffect(() => {
+    setExtraBackups([]);
+    setBackupsCursor(null);
+  }, [layerFilter, appFilter, statusFilter, triggerFilter]);
+
   const restoresQuery = useQuery({
     queryKey: ["backups-restores"],
-    queryFn: () => {
-      setExtraRestores([]);
-      setRestoresCursor(null);
-      return backupsApi.listRestores({ limit: 20 });
-    },
+    queryFn: () => backupsApi.listRestores({ limit: 20 }),
     refetchIntervalInBackground: false,
     refetchInterval: (q) => {
       const hasActive = (q.state.data?.items ?? []).some(
