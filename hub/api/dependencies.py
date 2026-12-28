@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 import logging
 
 from fastapi import Request
@@ -23,11 +24,63 @@ STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 @dataclass(frozen=True)
-class AuthenticatedAdmin:
-    """Verified administrator identity and active server-side session."""
+class DetachedUser:
+    """Plain detached admin user snapshot with zero SQLAlchemy ORM state."""
 
-    user: User
-    session: Session
+    id: str
+    username: str
+    role: str
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class DetachedSession:
+    """Plain detached session snapshot with zero SQLAlchemy ORM state."""
+
+    id: str
+    user_id: str
+    csrf_token_hash: str
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None
+    ip_address: str | None
+    user_agent: str | None
+
+
+@dataclass(frozen=True)
+class AuthenticatedAdmin:
+    """Verified administrator identity and active session (strictly detached primitives)."""
+
+    user: DetachedUser
+    session: DetachedSession
+
+
+def detach_authenticated_admin(user: User, session_record: Session) -> AuthenticatedAdmin:
+    """Copy scalar fields out of ORM instances before closing the worker ``OrmSession``."""
+    return AuthenticatedAdmin(
+        user=DetachedUser(
+            id=user.id,
+            username=user.username,
+            role=user.role,
+            is_active=bool(user.is_active),
+            created_at=user.created_at,
+            updated_at=user.updated_at,
+        ),
+        session=DetachedSession(
+            id=session_record.id,
+            user_id=session_record.user_id,
+            csrf_token_hash=session_record.csrf_token_hash,
+            created_at=session_record.created_at,
+            last_seen_at=session_record.last_seen_at,
+            expires_at=session_record.expires_at,
+            revoked_at=session_record.revoked_at,
+            ip_address=session_record.ip_address,
+            user_agent=session_record.user_agent,
+        ),
+    )
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -138,7 +191,7 @@ def authenticate_request(
         require_csrf=request.method.upper() in STATE_CHANGING_METHODS,
         settings=settings,
     )
-    auth = AuthenticatedAdmin(user=user, session=session_record)
+    auth = detach_authenticated_admin(user, session_record)
     request.state.auth = auth
     return auth
 

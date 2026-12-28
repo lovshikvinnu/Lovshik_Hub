@@ -37,6 +37,7 @@ from hub.agent.docker_inspect import (
     DockerUnavailableError,
 )
 from hub.agent.git_source import GitSourceError, GitSourceManager
+from hub.agent.log_redactor import LineLogRedactor
 from hub.agent.protocol import (
     MAX_REQUEST_BYTES,
     AgentErrorCode,
@@ -171,25 +172,7 @@ def _minimal_compose_env() -> dict[str, str]:
     return env
 
 
-def _build_scrub_candidates(secret_values: tuple[str, ...] | list[str]) -> tuple[str, ...]:
-    candidates: set[str] = set()
-    for val in secret_values:
-        if not isinstance(val, str) or len(val) < 4:
-            continue
-        candidates.add(val)
-        if "$" in val:
-            candidates.add(val.replace("$", "$$"))
-    return tuple(sorted(candidates, key=len, reverse=True))
-
-
-def _scrub_secret_values(text: str, secret_values: tuple[str, ...] | list[str]) -> str:
-    if not text or not secret_values:
-        return text
-    result = text
-    for candidate in _build_scrub_candidates(secret_values):
-        if candidate in result:
-            result = result.replace(candidate, "[REDACTED]")
-    return result
+_DEFAULT_LOG_REDACTOR = LineLogRedactor()
 
 
 def _sanitize_and_truncate_log_tail(
@@ -197,21 +180,16 @@ def _sanitize_and_truncate_log_tail(
     *,
     secret_values: tuple[str, ...] | list[str] = (),
     max_bytes: int = MAX_LOG_TAIL_BYTES,
+    redactor: LineLogRedactor | None = None,
 ) -> str:
-    """Scrub resolved secrets, redact sensitive lines, and truncate to ``<= max_bytes``."""
-    if not raw_text:
-        return ""
-    scrubbed = _scrub_secret_values(raw_text, secret_values)
-    safe_lines = [_sanitize_error_message(line) for line in scrubbed.splitlines()]
-    joined = "\n".join(safe_lines)
-    encoded = joined.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return joined
-    # Keep the tail of the logs without splitting a multi-byte UTF-8 sequence.
-    tail = encoded[-max_bytes:]
-    while tail and (tail[0] & 0b1100_0000) == 0b1000_0000:
-        tail = tail[1:]
-    return tail.decode("utf-8", errors="ignore")
+    """Scrub secrets, PEM blocks, credentials, and host paths; keep tail ``<= max_bytes``."""
+    active_redactor = _DEFAULT_LOG_REDACTOR if redactor is None else redactor
+    return active_redactor.redact_text(
+        raw_text,
+        max_bytes=max_bytes,
+        exact_secrets=secret_values,
+        keep_tail=True,
+    )
 
 
 def _short_deployment_tag(deployment_id: str) -> str:
@@ -613,6 +591,7 @@ class StackManager:
         secret_provider: SecretProvider | None = None,
         secret_lock: PerAppSecretLock | None = None,
         caddy_manager: Any | None = None,
+        log_redactor: LineLogRedactor | None = None,
         compose_runner: Callable[..., _CmdResult] | None = None,
         docker_client_factory: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -631,6 +610,7 @@ class StackManager:
         )
         self._secret_lock = secret_lock
         self._caddy_manager = caddy_manager
+        self._log_redactor = _DEFAULT_LOG_REDACTOR if log_redactor is None else log_redactor
         self._compose_runner = _default_compose_runner if compose_runner is None else compose_runner
         self._docker_client_factory = (
             _default_docker_client_factory
@@ -1019,6 +999,7 @@ class StackManager:
                 partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
                     "\n".join(log_chunks),
                     secret_values=secret_values_for_scrub,
+                    redactor=self._log_redactor,
                 )
                 raise ComposeExecutionError(
                     "docker compose config failed.",
@@ -1037,9 +1018,14 @@ class StackManager:
                 partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
                     "\n".join(log_chunks),
                     secret_values=secret_values_for_scrub,
+                    redactor=self._log_redactor,
+                )
+                safe_msg, _ = self._log_redactor.redact_line(
+                    str(exc),
+                    exact_secrets=secret_values_for_scrub,
                 )
                 raise ComposeExecutionError(
-                    _scrub_secret_values(str(exc), secret_values_for_scrub),
+                    safe_msg,
                     code=exc.code,
                     phase=exc.phase,
                     details=partial_provenance,
@@ -1054,6 +1040,7 @@ class StackManager:
                         partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
                             "\n".join(log_chunks),
                             secret_values=secret_values_for_scrub,
+                            redactor=self._log_redactor,
                         )
                         raise ComposeExecutionError(
                             "Failed to pull OCI image.",
@@ -1074,6 +1061,7 @@ class StackManager:
                             partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
                                 "\n".join(log_chunks),
                                 secret_values=secret_values_for_scrub,
+                                redactor=self._log_redactor,
                             )
                             raise ComposeExecutionError(
                                 "docker compose build failed.",
@@ -1092,6 +1080,7 @@ class StackManager:
                             partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
                                 "\n".join(log_chunks),
                                 secret_values=secret_values_for_scrub,
+                                redactor=self._log_redactor,
                             )
                             raise ComposeExecutionError(
                                 "docker compose pull failed.",
@@ -1119,6 +1108,7 @@ class StackManager:
                 partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(
                     "\n".join(log_chunks),
                     secret_values=secret_values_for_scrub,
+                    redactor=self._log_redactor,
                 )
                 raise ComposeExecutionError(
                     "docker compose up failed.",
@@ -1137,6 +1127,7 @@ class StackManager:
             log_tail = _sanitize_and_truncate_log_tail(
                 "\n".join(log_chunks),
                 secret_values=secret_values_for_scrub,
+                redactor=self._log_redactor,
             )
             partial_provenance["log_tail"] = log_tail
 

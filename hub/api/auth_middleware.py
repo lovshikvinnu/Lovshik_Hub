@@ -6,9 +6,10 @@ import logging
 from urllib.parse import unquote
 
 from fastapi import Request
+from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from hub.api.dependencies import require_authenticated_admin
+from hub.api.dependencies import AuthenticatedAdmin, require_authenticated_admin
 from hub.api.errors import ErrorCode, HubAPIError, build_problem_response
 from hub.api.middleware import get_request_id
 
@@ -21,6 +22,11 @@ _PUBLIC_ROUTES = frozenset(
     }
 )
 _UI_SAFE_METHODS = frozenset({"GET", "HEAD"})
+
+
+def _authenticate_request_sync(request: Request) -> AuthenticatedAdmin:
+    """Run synchronous DB session/CSRF validation and close ``OrmSession`` on the worker thread."""
+    return require_authenticated_admin(request)
 
 
 def _is_api_path(path: str) -> bool:
@@ -42,7 +48,7 @@ def _is_public_request(method: str, path: str, *, serve_ui: bool) -> bool:
 
 
 class ApiV1AuthMiddleware:
-    """Enforce default-deny session and CSRF authentication across all HTTP endpoints."""
+    """Pure-ASGI default-deny session and CSRF middleware (unbuffered passthrough)."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -63,7 +69,7 @@ class ApiV1AuthMiddleware:
 
         request = Request(scope, receive=receive)
         try:
-            require_authenticated_admin(request)
+            await run_in_threadpool(_authenticate_request_sync, request)
         except HubAPIError as exc:
             response = build_problem_response(
                 request,

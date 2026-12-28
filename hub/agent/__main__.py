@@ -12,6 +12,7 @@ from pathlib import Path
 from hub.agent.caddy import CaddyManager
 from hub.agent.compose import StackManager
 from hub.agent.docker_inspect import DockerInspector
+from hub.agent.log_redactor import LineLogRedactor
 from hub.agent.secrets_provider import PerAppSecretLock, SopsAgeSecretProvider
 from hub.agent.server import AgentServer, AgentServerConfig, install_signal_handlers
 from hub.config.settings import Settings
@@ -40,6 +41,7 @@ def main() -> None:
         secret_lock=secret_lock,
     )
     inspector = DockerInspector()
+    log_redactor = LineLogRedactor.from_settings(settings, repo_root=repo_root)
     caddy_manager = CaddyManager(
         caddy_snippets_dir=settings.caddy_snippets_dir,
         caddy_base_config_path=settings.caddy_base_config_path,
@@ -52,6 +54,7 @@ def main() -> None:
         secret_provider=secret_provider,
         secret_lock=secret_lock,
         caddy_manager=caddy_manager,
+        log_redactor=log_redactor,
     )
     server = AgentServer(
         config=config,
