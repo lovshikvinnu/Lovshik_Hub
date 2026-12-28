@@ -22,6 +22,8 @@ import uuid
 
 import yaml
 
+from hub.agent.log_redactor import SecretValueCache, compile_exact_secrets_pattern
+
 MAX_SECRET_KEYS_PER_APP = 64
 MAX_SECRET_VALUE_BYTES = 16_384
 
@@ -212,6 +214,7 @@ class SopsAgeSecretProvider:
         forbidden_key_roots: tuple[Path, ...] = (),
         secret_lock: PerAppSecretLock | None = None,
         subprocess_runner: Callable[..., Any] | None = None,
+        cache_ttl_s: float = 60.0,
     ) -> None:
         self._secrets_dir = Path(os.path.abspath(str(secrets_dir)))
         self._sops_binary = sops_binary
@@ -224,6 +227,7 @@ class SopsAgeSecretProvider:
         )
         self._lock = PerAppSecretLock() if secret_lock is None else secret_lock
         self._runner = _default_subprocess_runner if subprocess_runner is None else subprocess_runner
+        self._redaction_cache = SecretValueCache(ttl_s=cache_ttl_s)
 
     def _enc_path(self, app_id: str) -> Path:
         return self._secrets_dir / f"{app_id}.enc.yaml"
@@ -481,6 +485,7 @@ class SopsAgeSecretProvider:
 
             ciphertext = self._encrypt_map(merged, key_file=key_file)
             mtime_iso = self._atomic_write_enc_file(enc_path, ciphertext)
+            self._redaction_cache.invalidate(valid_app_id)
             return {
                 "configured_keys": sorted(merged.keys()),
                 "file_exists": True,
@@ -523,6 +528,7 @@ class SopsAgeSecretProvider:
                     raise SopsUnavailableError("Encrypted secrets file must be a regular file.")
                 os.unlink(enc_path)
                 _fsync_dir(enc_path.parent)
+                self._redaction_cache.invalidate(valid_app_id)
                 return {
                     "configured_keys": [],
                     "file_exists": False,
@@ -532,6 +538,7 @@ class SopsAgeSecretProvider:
 
             ciphertext = self._encrypt_map(existing, key_file=key_file)
             new_mtime = self._atomic_write_enc_file(enc_path, ciphertext)
+            self._redaction_cache.invalidate(valid_app_id)
             return {
                 "configured_keys": sorted(existing.keys()),
                 "file_exists": True,
@@ -564,19 +571,64 @@ class SopsAgeSecretProvider:
                 raise MissingRequiredSecretsError(missing)
             return decrypted
 
+    def get_secret_redaction_pattern(self, app_id: str) -> re.Pattern[str] | None:
+        """Return a cached compiled regex matching exact secret values for ``app_id``.
+
+        Fail-closed: returns ``None`` only when ``<app_id>.enc.yaml`` does not exist.
+        If the encrypted file exists and decryption or key custody fails, raises
+        ``SopsUnavailableError`` or ``SopsOperationError``.
+        """
+        valid_app_id = validate_secret_app_id(app_id)
+        with self._lock.acquire(valid_app_id):
+            dir_exists = self._verify_or_create_secrets_dir(create=False)
+            enc_path = self._enc_path(valid_app_id)
+            if not dir_exists or not os.path.lexists(enc_path):
+                self._redaction_cache.invalidate(valid_app_id)
+                return None
+
+            try:
+                st = os.lstat(enc_path)
+            except OSError as exc:
+                raise SopsOperationError("Unable to inspect encrypted secrets file.") from exc
+            if not stat.S_ISREG(st.st_mode):
+                raise SopsUnavailableError("Encrypted secrets file must be a regular file.")
+
+            mtime_ns = st.st_mtime_ns
+            hit, cached_pattern = self._redaction_cache.get_if_fresh(valid_app_id, mtime_ns)
+            if hit:
+                return cached_pattern
+
+            self._require_sops_available()
+            key_file = self._verify_age_key_file()
+            raw_bytes, _mtime = self._read_enc_file_bytes(enc_path)
+            decrypted = self._decrypt_bytes(raw_bytes, key_file=key_file)
+            try:
+                pattern = compile_exact_secrets_pattern(decrypted.values())
+                self._redaction_cache.put(valid_app_id, mtime_ns, pattern)
+                return pattern
+            finally:
+                decrypted.clear()
+
+    def clear_redaction_cache(self) -> None:
+        """Immediately purge all cached compiled secret redaction patterns from memory."""
+        self._redaction_cache.clear()
+
     def remove_secrets_file(self, app_id: str) -> bool:
         """Safely unlink ``<app_id>.enc.yaml`` under the shared per-app lock."""
         valid_app_id = validate_secret_app_id(app_id)
         with self._lock.acquire(valid_app_id):
             dir_exists = self._verify_or_create_secrets_dir(create=False)
             if not dir_exists:
+                self._redaction_cache.invalidate(valid_app_id)
                 return False
             enc_path = self._enc_path(valid_app_id)
             if not os.path.lexists(enc_path):
+                self._redaction_cache.invalidate(valid_app_id)
                 return False
             st = os.lstat(enc_path)
             if not stat.S_ISREG(st.st_mode):
                 raise SopsUnavailableError("Encrypted secrets file must be a regular file.")
             os.unlink(enc_path)
             _fsync_dir(enc_path.parent)
+            self._redaction_cache.invalidate(valid_app_id)
             return True

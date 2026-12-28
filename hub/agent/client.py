@@ -21,10 +21,12 @@ from hub.agent.protocol import (
     AgentResponse,
     DeleteSecretParams,
     DeployStackParams,
+    GetTelemetryParams,
     InspectStackParams,
     ListSecretKeysParams,
     ProtocolError,
     PurgeStackParams,
+    ReadLogsParams,
     StopStackParams,
     SyncCaddyRouteParams,
     UpsertSecretsParams,
@@ -412,5 +414,42 @@ class AgentClient:
             op=AgentOp.DELETE_SECRET.value,
             timeout_seconds=timeout_seconds,
             params=params.model_dump(mode="json"),
+        )
+        return self.call(req)
+
+    def read_logs(
+        self,
+        params: ReadLogsParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 30.0,
+    ) -> dict[str, Any]:
+        """Read bounded historical container logs for a managed application."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
+            op=AgentOp.READ_LOGS.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def get_telemetry(
+        self,
+        params: GetTelemetryParams | None = None,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 15.0,
+    ) -> dict[str, Any]:
+        """Fetch cached Linux host, Docker, Caddy, and container telemetry."""
+        payload = GetTelemetryParams() if params is None else params
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id, app_id=payload.app_id),
+            op=AgentOp.GET_TELEMETRY.value,
+            timeout_seconds=timeout_seconds,
+            params=payload.model_dump(mode="json", exclude_none=True),
         )
         return self.call(req)

@@ -37,12 +37,15 @@ from hub.agent.protocol import (
     AgentResponse,
     DeleteSecretParams,
     DeployStackParams,
+    GetTelemetryParams,
     InspectStackParams,
     ListSecretKeysParams,
     PingParams,
     ProtocolError,
     PurgeStackParams,
+    ReadLogsParams,
     StopStackParams,
+    StreamLogsParams,
     SyncCaddyRouteParams,
     UpsertSecretsParams,
     is_valid_request_id,
@@ -59,6 +62,8 @@ from hub.config.settings import Settings
 logger = logging.getLogger(__name__)
 
 _PEERCRED_STRUCT = struct.Struct("3i")
+_SNDTIMEO_STRUCT = struct.Struct("ll")
+_STREAM_SEND_TIMEOUT_S = 5
 
 
 class AgentAlreadyRunningError(RuntimeError):
@@ -77,8 +82,10 @@ class AgentServerConfig:
     runtime_dir: Path
     env: str = "production"
     allowed_peer_uids: frozenset[int] = frozenset()
-    request_read_timeout_s: float = 5.0
+    request_read_timeout_s: float = 2.0
     max_concurrent_connections: int = 8
+    max_concurrent_streams: int = 4
+    max_streams_per_app: int = 2
 
     def __post_init__(self) -> None:
         if self.env not in ("production", "development"):
@@ -91,6 +98,10 @@ class AgentServerConfig:
             raise AgentSecurityError("allowed_peer_uids must not be empty.")
         if self.max_concurrent_connections < 1:
             raise ValueError("max_concurrent_connections must be >= 1.")
+        if self.max_concurrent_streams < 1:
+            raise ValueError("max_concurrent_streams must be >= 1.")
+        if self.max_streams_per_app < 1:
+            raise ValueError("max_streams_per_app must be >= 1.")
         if self.request_read_timeout_s <= 0:
             raise ValueError("request_read_timeout_s must be > 0.")
 
@@ -110,6 +121,7 @@ class AgentServerConfig:
             runtime_dir=settings.agent_runtime_dir,
             env=settings.env,
             allowed_peer_uids=allowed_uids,
+            max_concurrent_streams=settings.log_max_concurrent_streams,
         )
 
 
@@ -208,18 +220,39 @@ class AgentServer:
         stack_manager: Any | None = None,
         caddy_manager: Any | None = None,
         secret_provider: Any | None = None,
+        log_collector: Any | None = None,
+        telemetry_collector: Any | None = None,
     ) -> None:
         self.config = config
         self._inspector = DockerInspector() if inspector is None else inspector
         self._stack_manager = stack_manager
         self._caddy_manager = caddy_manager
         self._secret_provider = secret_provider
+        self._log_collector = log_collector
+        self._telemetry_collector = telemetry_collector
         self._lock_fd: int | None = None
         self._listen_sock: socket.socket | None = None
         self._socket_identity: tuple[int, int] | None = None
         self._stop_event = threading.Event()
-        self._conn_semaphore = threading.BoundedSemaphore(config.max_concurrent_connections)
-        self._executor: ThreadPoolExecutor | None = None
+        # Isolated execution pools (HQ Condition 3):
+        # - pre_read reads the initial frame with a 2.0s timeout before touching RPC or stream pools.
+        # - _rpc_semaphore / _rpc_executor serve short RPCs exclusively.
+        # - _stream_semaphore / _stream_executor serve live stream_logs exclusively.
+        pre_read_cap = config.max_concurrent_connections + config.max_concurrent_streams + 16
+        self._pre_read_semaphore = threading.BoundedSemaphore(pre_read_cap)
+        self._rpc_semaphore = threading.BoundedSemaphore(config.max_concurrent_connections)
+        # Backwards-compatible alias for legacy unit tests inspecting the RPC semaphore.
+        self._conn_semaphore = self._rpc_semaphore
+        self._stream_semaphore = threading.BoundedSemaphore(config.max_concurrent_streams)
+        self._effective_per_app_stream_cap = min(
+            config.max_streams_per_app,
+            config.max_concurrent_streams,
+        )
+        self._stream_counts_lock = threading.Lock()
+        self._active_streams_by_app: dict[str, int] = {}
+        self._pre_read_executor: ThreadPoolExecutor | None = None
+        self._rpc_executor: ThreadPoolExecutor | None = None
+        self._stream_executor: ThreadPoolExecutor | None = None
 
     def bind(self) -> None:
         """Acquire lock, validate directories, handle stale socket, and bind securely."""
@@ -281,9 +314,25 @@ class AgentServer:
                 pass
             self._listen_sock = None
 
-        if self._executor is not None:
-            self._executor.shutdown(wait=True, cancel_futures=False)
-            self._executor = None
+        if self._pre_read_executor is not None:
+            self._pre_read_executor.shutdown(wait=True, cancel_futures=False)
+            self._pre_read_executor = None
+
+        if self._stream_executor is not None:
+            self._stream_executor.shutdown(wait=True, cancel_futures=False)
+            self._stream_executor = None
+
+        if self._rpc_executor is not None:
+            self._rpc_executor.shutdown(wait=True, cancel_futures=False)
+            self._rpc_executor = None
+
+        if self._secret_provider is not None:
+            clear_fn = getattr(self._secret_provider, "clear_redaction_cache", None)
+            if callable(clear_fn):
+                try:
+                    clear_fn()
+                except Exception:
+                    logger.exception("Failed to clear secret redaction cache during shutdown.")
 
         if self._socket_identity is not None:
             try:
@@ -311,9 +360,20 @@ class AgentServer:
         """Bind (if needed) and process connections until ``request_stop()`` is called."""
         self.bind()
         assert self._listen_sock is not None
-        self._executor = ThreadPoolExecutor(
+        pre_read_cap = (
+            self.config.max_concurrent_connections + self.config.max_concurrent_streams + 16
+        )
+        self._pre_read_executor = ThreadPoolExecutor(
+            max_workers=pre_read_cap,
+            thread_name_prefix="hub-agent-accept",
+        )
+        self._rpc_executor = ThreadPoolExecutor(
             max_workers=self.config.max_concurrent_connections,
-            thread_name_prefix="hub-agent-worker",
+            thread_name_prefix="hub-agent-rpc",
+        )
+        self._stream_executor = ThreadPoolExecutor(
+            max_workers=self.config.max_concurrent_streams,
+            thread_name_prefix="hub-agent-stream",
         )
         try:
             while not self._stop_event.is_set():
@@ -327,74 +387,338 @@ class AgentServer:
                     logger.warning("Agent accept error (errno=%s).", exc.errno)
                     continue
 
-                if not self._conn_semaphore.acquire(blocking=False):
-                    logger.warning("Agent max concurrent connections reached; closing connection.")
+                if not self._pre_read_semaphore.acquire(blocking=False):
+                    logger.warning("Agent pre-read capacity reached; closing connection.")
                     conn.close()
                     continue
 
                 try:
-                    self._executor.submit(self._handle_connection_guarded, conn)
+                    self._pre_read_executor.submit(self._accept_and_route, conn)
                 except Exception:
-                    logger.exception("Failed to submit agent connection to executor.")
+                    logger.exception("Failed to submit accepted connection for initial frame read.")
                     try:
                         conn.close()
                     except OSError:
                         pass
-                    self._conn_semaphore.release()
+                    self._pre_read_semaphore.release()
         finally:
             self.close()
 
     def _handle_connection_guarded(self, conn: socket.socket) -> None:
-        try:
-            self._handle_connection(conn)
-        finally:
-            try:
-                conn.close()
-            except OSError:
-                pass
-            self._conn_semaphore.release()
-
-    def _handle_connection(self, conn: socket.socket) -> None:
+        """Backwards-compatible pre-read + route entry point for unit tests."""
         try:
             peer_uid = _get_peer_uid(conn)
+            if peer_uid not in self.config.allowed_peer_uids:
+                return
         except OSError:
-            logger.warning("Failed to read SO_PEERCRED; closing connection.")
             return
+        finally:
+            self._safe_close_conn(conn)
+            self._rpc_semaphore.release()
 
-        if peer_uid not in self.config.allowed_peer_uids:
-            logger.warning("Rejected unauthorized peer UID=%d on agent socket.", peer_uid)
-            return
-
-        conn.settimeout(self.config.request_read_timeout_s)
+    def _safe_close_conn(self, conn: socket.socket) -> None:
         try:
-            raw_payload = read_frame(conn, max_bytes=MAX_REQUEST_BYTES)
-        except (ProtocolError, OSError):
-            logger.warning("Rejected invalid or oversized IPC request frame from UID=%d.", peer_uid)
-            return
+            conn.close()
+        except OSError:
+            pass
 
-        started = time.monotonic()
-        raw_req_id = raw_payload.get("request_id")
-        fallback_req_id = raw_req_id if is_valid_request_id(raw_req_id) else "unknown"
+    def _send_pool_busy_and_close(
+        self,
+        conn: socket.socket,
+        *,
+        request_id: str,
+        started: float,
+        message: str,
+    ) -> None:
+        response = AgentResponse(
+            request_id=request_id,
+            ok=False,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            error=AgentErrorPayload(
+                code=AgentErrorCode.LOCK_HELD,
+                phase="preflight",
+                retryable=True,
+                message=message,
+                details={"retry_after_s": 5},
+            ),
+        )
+        self._try_write_response(conn, response)
+        self._safe_close_conn(conn)
+
+    def _accept_and_route(self, conn: socket.socket) -> None:
+        """Verify peer UID and read initial frame (2.0s timeout) BEFORE acquiring any pool slot."""
+        handed_off = False
+        try:
+            try:
+                peer_uid = _get_peer_uid(conn)
+            except OSError:
+                logger.warning("Failed to read SO_PEERCRED; closing connection.")
+                return
+
+            if peer_uid not in self.config.allowed_peer_uids:
+                logger.warning("Rejected unauthorized peer UID=%d on agent socket.", peer_uid)
+                return
+
+            # Strict 2.0s initial-frame read timeout before routing to RPC or stream pool.
+            conn.settimeout(self.config.request_read_timeout_s)
+            try:
+                raw_payload = read_frame(conn, max_bytes=MAX_REQUEST_BYTES)
+            except (ProtocolError, OSError):
+                logger.warning(
+                    "Rejected invalid, timed-out, or oversized IPC frame from UID=%d.",
+                    peer_uid,
+                )
+                return
+
+            started = time.monotonic()
+            raw_req_id = raw_payload.get("request_id")
+            fallback_req_id = raw_req_id if is_valid_request_id(raw_req_id) else "unknown"
+
+            try:
+                request = AgentRequest.model_validate(raw_payload)
+            except ValidationError:
+                response = AgentResponse(
+                    request_id=fallback_req_id,
+                    ok=False,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    error=AgentErrorPayload(
+                        code=AgentErrorCode.INVALID_REQUEST,
+                        phase="validation",
+                        retryable=False,
+                        message="Invalid agent request payload.",
+                    ),
+                )
+                self._try_write_response(conn, response)
+                return
+
+            if request.op == AgentOp.STREAM_LOGS.value:
+                handed_off = self._route_stream_request(conn, request, started)
+            else:
+                handed_off = self._route_rpc_request(conn, request, started)
+        finally:
+            if not handed_off:
+                self._safe_close_conn(conn)
+            self._pre_read_semaphore.release()
+
+    def _route_rpc_request(
+        self,
+        conn: socket.socket,
+        request: AgentRequest,
+        started: float,
+    ) -> bool:
+        if self._rpc_executor is None or not self._rpc_semaphore.acquire(blocking=False):
+            self._send_pool_busy_and_close(
+                conn,
+                request_id=request.request_id,
+                started=started,
+                message="Agent RPC worker pool is temporarily full.",
+            )
+            return True
+        try:
+            self._rpc_executor.submit(self._run_rpc_guarded, conn, request, started)
+            return True
+        except Exception:
+            logger.exception("Failed to submit RPC request to executor.")
+            self._rpc_semaphore.release()
+            return False
+
+    def _run_rpc_guarded(
+        self,
+        conn: socket.socket,
+        request: AgentRequest,
+        started: float,
+    ) -> None:
+        try:
+            response = self._dispatch(request, started)
+            self._try_write_response(conn, response)
+        finally:
+            self._safe_close_conn(conn)
+            self._rpc_semaphore.release()
+
+    def _route_stream_request(
+        self,
+        conn: socket.socket,
+        request: AgentRequest,
+        started: float,
+    ) -> bool:
+        if self._log_collector is None:
+            response = AgentResponse(
+                request_id=request.request_id,
+                ok=False,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                error=AgentErrorPayload(
+                    code=AgentErrorCode.UNSUPPORTED_OPERATION,
+                    phase="preflight",
+                    retryable=False,
+                    message=f"Operation is not supported: {request.op}",
+                ),
+            )
+            self._try_write_response(conn, response)
+            return False
 
         try:
-            request = AgentRequest.model_validate(raw_payload)
+            params = StreamLogsParams.model_validate(request.params)
         except ValidationError:
             response = AgentResponse(
-                request_id=fallback_req_id,
+                request_id=request.request_id,
                 ok=False,
                 duration_ms=int((time.monotonic() - started) * 1000),
                 error=AgentErrorPayload(
                     code=AgentErrorCode.INVALID_REQUEST,
                     phase="validation",
                     retryable=False,
-                    message="Invalid agent request payload.",
+                    message="Invalid parameters for stream_logs.",
                 ),
             )
             self._try_write_response(conn, response)
-            return
+            return False
 
-        response = self._dispatch(request, started)
-        self._try_write_response(conn, response)
+        if self._stream_executor is None or not self._stream_semaphore.acquire(blocking=False):
+            self._send_pool_busy_and_close(
+                conn,
+                request_id=request.request_id,
+                started=started,
+                message="Maximum concurrent log streams reached.",
+            )
+            return True
+
+        with self._stream_counts_lock:
+            cur_app_streams = self._active_streams_by_app.get(params.app_id, 0)
+            if cur_app_streams >= self._effective_per_app_stream_cap:
+                self._stream_semaphore.release()
+                self._send_pool_busy_and_close(
+                    conn,
+                    request_id=request.request_id,
+                    started=started,
+                    message=f"Per-app log stream limit reached for '{params.app_id}'.",
+                )
+                return True
+            self._active_streams_by_app[params.app_id] = cur_app_streams + 1
+
+        try:
+            self._stream_executor.submit(
+                self._run_stream_guarded,
+                conn,
+                request,
+                params,
+                started,
+            )
+            return True
+        except Exception:
+            logger.exception("Failed to submit stream_logs request to executor.")
+            with self._stream_counts_lock:
+                remaining = self._active_streams_by_app.get(params.app_id, 1) - 1
+                if remaining <= 0:
+                    self._active_streams_by_app.pop(params.app_id, None)
+                else:
+                    self._active_streams_by_app[params.app_id] = remaining
+            self._stream_semaphore.release()
+            return False
+
+    def _run_stream_guarded(
+        self,
+        conn: socket.socket,
+        request: AgentRequest,
+        params: StreamLogsParams,
+        started: float,
+    ) -> None:
+        handshake_sent = [False]
+
+        def _elapsed_ms() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def _on_handshake(result_payload: dict[str, Any]) -> None:
+            handshake_sent[0] = True
+            self._try_write_response(
+                conn,
+                AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result_payload,
+                ),
+            )
+
+        try:
+            conn.settimeout(None)
+            try:
+                conn.setsockopt(
+                    socket.SOL_SOCKET,
+                    socket.SO_SNDTIMEO,
+                    _SNDTIMEO_STRUCT.pack(_STREAM_SEND_TIMEOUT_S, 0),
+                )
+            except OSError:
+                pass
+
+            assert self._log_collector is not None
+            self._log_collector.stream_logs(
+                params,
+                conn=conn,
+                shutdown_event=self._stop_event,
+                on_handshake=_on_handshake,
+            )
+        except (SopsUnavailableError, SopsOperationError) as exc:
+            if not handshake_sent[0]:
+                self._try_write_response(
+                    conn,
+                    AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.SOPS_UNAVAILABLE,
+                            phase="secrets",
+                            retryable=isinstance(exc, SopsUnavailableError),
+                            message=str(exc),
+                        ),
+                    ),
+                )
+        except DockerUnavailableError:
+            if not handshake_sent[0]:
+                self._try_write_response(
+                    conn,
+                    AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.DOCKER_UNAVAILABLE,
+                            phase="preflight",
+                            retryable=True,
+                            message="Docker daemon is unavailable.",
+                        ),
+                    ),
+                )
+        except Exception:
+            logger.exception(
+                "Unhandled stream_logs error (request_id=%s, app_id=%s).",
+                request.request_id,
+                params.app_id,
+            )
+            if not handshake_sent[0]:
+                self._try_write_response(
+                    conn,
+                    AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INTERNAL_ERROR,
+                            phase="agent_error",
+                            retryable=False,
+                            message="An internal execution agent error occurred.",
+                        ),
+                    ),
+                )
+        finally:
+            self._safe_close_conn(conn)
+            with self._stream_counts_lock:
+                remaining = self._active_streams_by_app.get(params.app_id, 1) - 1
+                if remaining <= 0:
+                    self._active_streams_by_app.pop(params.app_id, None)
+                else:
+                    self._active_streams_by_app[params.app_id] = remaining
+            self._stream_semaphore.release()
 
     def _try_write_response(self, conn: socket.socket, response: AgentResponse) -> None:
         try:
@@ -629,6 +953,52 @@ class AgentServer:
                     del_params.app_id,
                     del_params.key_name,
                 )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.READ_LOGS.value and self._log_collector is not None:
+                try:
+                    logs_params = ReadLogsParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for read_logs.",
+                        ),
+                    )
+                result = self._log_collector.read_logs(logs_params)
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.GET_TELEMETRY.value and self._telemetry_collector is not None:
+                try:
+                    tel_params = GetTelemetryParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for get_telemetry.",
+                        ),
+                    )
+                result = self._telemetry_collector.get_telemetry(tel_params)
                 return AgentResponse(
                     request_id=request.request_id,
                     ok=True,

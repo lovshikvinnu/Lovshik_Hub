@@ -13,8 +13,10 @@ from hub.agent.caddy import CaddyManager
 from hub.agent.compose import StackManager
 from hub.agent.docker_inspect import DockerInspector
 from hub.agent.log_redactor import LineLogRedactor
+from hub.agent.logs import LogCollector
 from hub.agent.secrets_provider import PerAppSecretLock, SopsAgeSecretProvider
 from hub.agent.server import AgentServer, AgentServerConfig, install_signal_handlers
+from hub.agent.telemetry import TelemetryCollector
 from hub.config.settings import Settings
 
 
@@ -42,6 +44,22 @@ def main() -> None:
     )
     inspector = DockerInspector()
     log_redactor = LineLogRedactor.from_settings(settings, repo_root=repo_root)
+    log_collector = LogCollector(
+        secret_provider=secret_provider,
+        log_redactor=log_redactor,
+        max_duration_s=settings.log_stream_max_duration_s,
+        idle_timeout_s=settings.log_stream_idle_timeout_s,
+        heartbeat_s=settings.log_stream_heartbeat_s,
+    )
+    telemetry_collector = TelemetryCollector(
+        data_dir=settings.agent_runtime_dir.parent,
+        projects_root=settings.projects_root,
+        inspector=inspector,
+        cache_ttl_s=settings.telemetry_cache_ttl_s,
+        host_memory_reserve_mb=settings.host_memory_reserve_mb,
+        memory_budget_mode=settings.memory_budget_mode,
+        restart_loop_threshold=settings.restart_loop_threshold,
+    )
     caddy_manager = CaddyManager(
         caddy_snippets_dir=settings.caddy_snippets_dir,
         caddy_base_config_path=settings.caddy_base_config_path,
@@ -55,6 +73,13 @@ def main() -> None:
         secret_lock=secret_lock,
         caddy_manager=caddy_manager,
         log_redactor=log_redactor,
+        default_memory_mb=settings.default_memory_mb,
+        max_memory_mb=settings.max_memory_mb,
+        default_cpus=settings.default_cpus,
+        max_cpus=settings.max_cpus,
+        default_pids_limit=settings.default_pids_limit,
+        max_pids_limit=settings.max_pids_limit,
+        allow_container_swap=settings.allow_container_swap,
     )
     server = AgentServer(
         config=config,
@@ -62,6 +87,8 @@ def main() -> None:
         stack_manager=stack_manager,
         caddy_manager=caddy_manager,
         secret_provider=secret_provider,
+        log_collector=log_collector,
+        telemetry_collector=telemetry_collector,
     )
     install_signal_handlers(server)
     server.serve_forever()

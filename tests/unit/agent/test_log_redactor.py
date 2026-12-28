@@ -73,6 +73,11 @@ def test_strip_unsafe_chars_removes_ansi_nul_and_cr() -> None:
         ("db_password='SingleQuotedSecret2'", "SingleQuotedSecret2"),
         ("MY_API_TOKEN=UnquotedSecret3 next", "UnquotedSecret3"),
         ("client-secret: yaml_secret_4", "yaml_secret_4"),
+        ('{"password": "JsonPassword123"}', "JsonPassword123"),
+        ('{"Authorization": "Bearer JsonBearerTok999"}', "JsonBearerTok999"),
+        ("{'api_key': 'DictApiKey888'}", "DictApiKey888"),
+        ("redis://:RedisOnlyPass@cache:6379/0", "RedisOnlyPass"),
+        ("amqp://:AmqpOnlyPass@mq:5672/", "AmqpOnlyPass"),
     ],
 )
 def test_redact_line_patterns_and_idempotency(raw_line: str, leaked_fragment: str) -> None:

@@ -17,6 +17,10 @@ services:
       - hub_ingress
     security_opt:
       - no-new-privileges:true
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
     logging:
       driver: json-file
       options:

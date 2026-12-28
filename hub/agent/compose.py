@@ -249,11 +249,85 @@ def _is_sensitive_host_path(source_str: str) -> bool:
     return False
 
 
+_MEM_UNIT_MULTIPLIERS: dict[str, int] = {
+    "": 1,
+    "b": 1,
+    "k": 1024,
+    "kb": 1024,
+    "ki": 1024,
+    "kib": 1024,
+    "m": 1024 * 1024,
+    "mb": 1024 * 1024,
+    "mi": 1024 * 1024,
+    "mib": 1024 * 1024,
+    "g": 1024 * 1024 * 1024,
+    "gb": 1024 * 1024 * 1024,
+    "gi": 1024 * 1024 * 1024,
+    "gib": 1024 * 1024 * 1024,
+    "t": 1024 * 1024 * 1024 * 1024,
+    "tb": 1024 * 1024 * 1024 * 1024,
+    "ti": 1024 * 1024 * 1024 * 1024,
+    "tib": 1024 * 1024 * 1024 * 1024,
+}
+_MEM_STR_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$")
+
+
+def _parse_mem_bytes(value: Any) -> int | None:
+    """Parse Compose JSON memory values (int bytes or unit strings like ``512m``)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value) or value <= 0:
+            return None
+        return int(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped == "-1":
+            return -1
+        match = _MEM_STR_RE.fullmatch(stripped)
+        if match is None:
+            return None
+        num_str, unit = match.groups()
+        mult = _MEM_UNIT_MULTIPLIERS.get(unit.lower())
+        if mult is None:
+            return None
+        parsed = float(num_str) * mult
+        if not math.isfinite(parsed) or parsed <= 0:
+            return None
+        return int(parsed)
+    return None
+
+
+def _parse_cpus(value: Any) -> float | None:
+    """Parse Compose JSON CPU values (float, int, or numeric string)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        parsed = float(value)
+    elif isinstance(value, str):
+        try:
+            parsed = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(parsed) or parsed <= 0:
+        return None
+    return parsed
+
+
 def build_override_document(
     *,
     params: DeployStackParams,
     base_compose: dict[str, Any],
     source_revision: str,
+    default_memory_mb: int = 512,
+    max_memory_mb: int = 2048,
+    default_cpus: float = 1.0,
+    max_cpus: float = 4.0,
+    default_pids_limit: int = 256,
+    max_pids_limit: int = 1024,
+    allow_container_swap: bool = False,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Construct the non-mutating ``hub.override.yaml`` dict and expected image tags."""
     app_id = params.app_id
@@ -274,7 +348,14 @@ def build_override_document(
     for binding in eff.approved_ports:
         approved_by_service.setdefault(binding.service, []).append(binding)
 
-    mem_mb_int = max(1, math.ceil(eff.memory_mb))
+    resolved_mem_mb = eff.memory_mb if eff.memory_mb > 0 else float(default_memory_mb)
+    clamped_mem_mb = min(resolved_mem_mb, float(max_memory_mb))
+    mem_mb_int = max(1, math.ceil(clamped_mem_mb))
+
+    resolved_cpus = eff.cpus if eff.cpus > 0 else float(default_cpus)
+    clamped_cpus = min(float(resolved_cpus), float(max_cpus))
+    eff_pids_limit = min(int(default_pids_limit), int(max_pids_limit))
+
     override_services: dict[str, Any] = {}
     image_tags: dict[str, str] = {}
 
@@ -309,7 +390,8 @@ def build_override_document(
             "privileged": False,
             "security_opt": ["no-new-privileges:true"],
             "mem_limit": f"{mem_mb_int}m",
-            "cpus": float(eff.cpus),
+            "cpus": float(clamped_cpus),
+            "pids_limit": eff_pids_limit,
             "logging": {
                 "driver": "json-file",
                 "options": {
@@ -321,6 +403,8 @@ def build_override_document(
             "ports": ports_override,
             "labels": svc_labels,
         }
+        if not allow_container_swap:
+            svc_override["memswap_limit"] = f"{mem_mb_int}m"
 
         if params.action == "rollback":
             assert params.rollback_target is not None
@@ -394,6 +478,10 @@ def verify_post_merge_compose_config(
     config_json_text: str,
     canonical_project_dir: Path,
     effective_config: EffectiveConfig,
+    max_memory_mb: int = 2048,
+    max_cpus: float = 4.0,
+    max_pids_limit: int = 1024,
+    allow_container_swap: bool = False,
 ) -> dict[str, Any]:
     """Enforce mandatory post-merge security gate on ``docker compose config --format json``."""
     try:
@@ -529,6 +617,73 @@ def verify_post_merge_compose_config(
                     f"Non-entrypoint service '{svc_name}' must not attach to hub_ingress."
                 )
 
+        # Cgroup v2 guardrail checks (mem_limit, memswap_limit, cpus, pids_limit)
+        deploy_limits = (
+            svc_cfg.get("deploy", {}).get("resources", {}).get("limits", {})
+            if isinstance(svc_cfg.get("deploy"), dict)
+            and isinstance(svc_cfg.get("deploy", {}).get("resources"), dict)
+            and isinstance(svc_cfg.get("deploy", {}).get("resources", {}).get("limits"), dict)
+            else {}
+        )
+        raw_mem = svc_cfg.get("mem_limit")
+        if raw_mem is None:
+            raw_mem = deploy_limits.get("memory")
+        mem_bytes = _parse_mem_bytes(raw_mem)
+        max_mem_bytes = int(max_memory_mb) * 1024 * 1024
+        if mem_bytes is None or mem_bytes <= 0:
+            raise ComposePolicyError(
+                f"Service '{svc_name}' is missing a valid mem_limit."
+            )
+        if mem_bytes > max_mem_bytes:
+            raise ComposePolicyError(
+                f"Service '{svc_name}' mem_limit exceeds configured ceiling ({max_memory_mb} MB)."
+            )
+
+        if not allow_container_swap:
+            raw_memswap = svc_cfg.get("memswap_limit")
+            memswap_bytes = _parse_mem_bytes(raw_memswap)
+            if memswap_bytes is None or memswap_bytes <= 0:
+                raise ComposePolicyError(
+                    f"Service '{svc_name}' is missing a valid memswap_limit (swap disabled)."
+                )
+            if memswap_bytes > mem_bytes:
+                raise ComposePolicyError(
+                    f"Service '{svc_name}' memswap_limit exceeds mem_limit while swap is disabled."
+                )
+
+        raw_cpus = svc_cfg.get("cpus")
+        if raw_cpus is None:
+            raw_cpus = deploy_limits.get("cpus")
+        cpus_val = _parse_cpus(raw_cpus)
+        if cpus_val is None:
+            raw_nano = svc_cfg.get("nano_cpus")
+            if isinstance(raw_nano, int) and not isinstance(raw_nano, bool) and raw_nano > 0:
+                cpus_val = raw_nano / 1_000_000_000.0
+        if cpus_val is None:
+            raise ComposePolicyError(
+                f"Service '{svc_name}' is missing a valid cpus limit."
+            )
+        if cpus_val > float(max_cpus):
+            raise ComposePolicyError(
+                f"Service '{svc_name}' cpus limit exceeds configured ceiling ({max_cpus})."
+            )
+
+        raw_pids = svc_cfg.get("pids_limit")
+        if isinstance(raw_pids, str) and raw_pids.strip().isdigit():
+            pids_val: int | None = int(raw_pids.strip())
+        elif isinstance(raw_pids, int) and not isinstance(raw_pids, bool):
+            pids_val = raw_pids
+        else:
+            pids_val = None
+        if pids_val is None or pids_val <= 0:
+            raise ComposePolicyError(
+                f"Service '{svc_name}' is missing a valid pids_limit."
+            )
+        if pids_val > int(max_pids_limit):
+            raise ComposePolicyError(
+                f"Service '{svc_name}' pids_limit exceeds configured ceiling ({max_pids_limit})."
+            )
+
     return parsed
 
 
@@ -596,6 +751,13 @@ class StackManager:
         docker_client_factory: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleeper: Callable[[float], None] = time.sleep,
+        default_memory_mb: int = 512,
+        max_memory_mb: int = 2048,
+        default_cpus: float = 1.0,
+        max_cpus: float = 4.0,
+        default_pids_limit: int = 256,
+        max_pids_limit: int = 1024,
+        allow_container_swap: bool = False,
     ) -> None:
         self._projects_root = Path(os.path.abspath(str(projects_root)))
         self._runtime_dir = Path(os.path.abspath(str(agent_runtime_dir)))
@@ -619,6 +781,13 @@ class StackManager:
         )
         self._clock = clock
         self._sleeper = sleeper
+        self._default_memory_mb = default_memory_mb
+        self._max_memory_mb = max_memory_mb
+        self._default_cpus = default_cpus
+        self._max_cpus = max_cpus
+        self._default_pids_limit = default_pids_limit
+        self._max_pids_limit = max_pids_limit
+        self._allow_container_swap = allow_container_swap
         self._locks_guard = threading.Lock()
         self._app_locks: dict[str, threading.Lock] = {}
 
@@ -965,6 +1134,13 @@ class StackManager:
                 params=params,
                 base_compose=base_compose,
                 source_revision=source_revision,
+                default_memory_mb=self._default_memory_mb,
+                max_memory_mb=self._max_memory_mb,
+                default_cpus=self._default_cpus,
+                max_cpus=self._max_cpus,
+                default_pids_limit=self._default_pids_limit,
+                max_pids_limit=self._max_pids_limit,
+                allow_container_swap=self._allow_container_swap,
             )
             override_yaml = _dump_compose_override_yaml(override_doc)
             override_sha256 = hashlib.sha256(override_yaml.encode("utf-8")).hexdigest()
@@ -1013,6 +1189,10 @@ class StackManager:
                     config_json_text=cfg_res.stdout,
                     canonical_project_dir=project_dir,
                     effective_config=params.effective_config,
+                    max_memory_mb=self._max_memory_mb,
+                    max_cpus=self._max_cpus,
+                    max_pids_limit=self._max_pids_limit,
+                    allow_container_swap=self._allow_container_swap,
                 )
             except ComposePolicyError as exc:
                 partial_provenance["log_tail"] = _sanitize_and_truncate_log_tail(

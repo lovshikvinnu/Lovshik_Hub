@@ -36,12 +36,12 @@ _PEM_INLINE_RE = re.compile(
 
 # Authorization header values (preserve scheme keyword, redact credential).
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)\b((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|digest|token)\s+)(?!\[REDACTED\])[^\s,;\"']+"
+    r"(?i)\b((?:proxy-)?authorization['\"]?\s*[:=]\s*['\"]?(?:bearer|basic|digest|token)\s+)(?!\[REDACTED\])[^\s,;\"']+"
 )
 
-# Credentialed URLs (preserve scheme and host, redact credentials).
+# Credentialed URLs (preserve scheme and host, redact credentials; supports username-less URLs).
 _CRED_URL_RE = re.compile(
-    r"(?i)\b((?:postgres(?:ql)?|mysql|mariadb|redis(?:s)?|mongodb(?:\+srv)?|amqp(?:s)?|https?)://)([^/\s:@]+):([^/\s@]+)@"
+    r"(?i)\b((?:postgres(?:ql)?|mysql|mariadb|redis(?:s)?|mongodb(?:\+srv)?|amqp(?:s)?|https?)://)([^/\s:@]*):([^/\s@]+)@"
 )
 
 # Standalone high-confidence token/key signatures.
@@ -63,13 +63,13 @@ _SENSITIVE_KV_NAMES = (
     r"redis[_-]?url|sops[_-]?age[_-]?key"
 )
 _KV_DOUBLE_QUOTED_RE = re.compile(
-    rf"(?i)\b((?:[A-Z0-9_]*?(?:{_SENSITIVE_KV_NAMES})[A-Z0-9_]*)\s*[=:]\s*)\"(?!\[REDACTED\]\")[^\"]*\""
+    rf"(?i)\b((?:[A-Z0-9_]*?(?:{_SENSITIVE_KV_NAMES})[A-Z0-9_]*)['\"]?\s*[=:]\s*)\"(?!\[REDACTED\]\")[^\"]*\""
 )
 _KV_SINGLE_QUOTED_RE = re.compile(
-    rf"(?i)\b((?:[A-Z0-9_]*?(?:{_SENSITIVE_KV_NAMES})[A-Z0-9_]*)\s*[=:]\s*)'(?!\[REDACTED\]')[^']*'"
+    rf"(?i)\b((?:[A-Z0-9_]*?(?:{_SENSITIVE_KV_NAMES})[A-Z0-9_]*)['\"]?\s*[=:]\s*)'(?!\[REDACTED\]')[^']*'"
 )
 _KV_UNQUOTED_RE = re.compile(
-    rf"(?i)\b((?:[A-Z0-9_]*?(?:{_SENSITIVE_KV_NAMES})[A-Z0-9_]*)\s*[=:]\s*)(?!\[REDACTED\](?:[\s,;)\]\}}]|$))(?![\"'])[^\s,;)\]\}}]+"
+    rf"(?i)\b((?:[A-Z0-9_]*?(?:{_SENSITIVE_KV_NAMES})[A-Z0-9_]*)['\"]?\s*[=:]\s*)(?!\[REDACTED\](?:[\s,;)\]\}}]|$))(?![\"'])[^\s,;)\]\}}]+"
 )
 
 

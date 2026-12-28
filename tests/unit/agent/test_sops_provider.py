@@ -354,7 +354,23 @@ healthcheck:
             env_file = Path(argv[argv.index("--env-file") + 1])
             seen_env_contents.append(env_file.read_text(encoding="utf-8"))
         if "config" in argv:
-            return _CmdResult(0, json.dumps({"services": {"web": {"image": "alpine:3.20"}}}), "")
+            return _CmdResult(
+                0,
+                json.dumps(
+                    {
+                        "services": {
+                            "web": {
+                                "image": "alpine:3.20",
+                                "mem_limit": str(256 * 1024 * 1024),
+                                "memswap_limit": str(256 * 1024 * 1024),
+                                "cpus": 0.5,
+                                "pids_limit": 256,
+                            }
+                        }
+                    }
+                ),
+                "",
+            )
         if "up" in argv:
             return _CmdResult(1, "", "boom ultra-secret-val-99 leaked")
         return _CmdResult(0, "", "")
@@ -466,3 +482,86 @@ def test_plane_separation_secrets_never_import_docker() -> None:
         text = path.read_text(encoding="utf-8")
         assert "import docker" not in text
         assert "from docker" not in text
+
+
+def test_secret_redaction_cache_hit_miss_invalidation_and_fail_closed(tmp_path: Path) -> None:
+    runner, calls = _make_fake_sops_runner(available=True)
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir(mode=0o750)
+    key_file = _make_key(tmp_path)
+    provider = SopsAgeSecretProvider(
+        secrets_dir=secrets_dir,
+        age_key_file=key_file,
+        age_recipients=(_TEST_RECIPIENT,),
+        subprocess_runner=runner,
+        cache_ttl_s=0.15,
+    )
+
+    # Absent .enc.yaml -> returns None without calling sops decrypt.
+    assert provider.get_secret_redaction_pattern("akira") is None
+    assert not any("--decrypt" in c["argv"] for c in calls)
+
+    # Upsert -> first pattern call decrypts once, second hits cache.
+    provider.upsert_secrets("akira", {"DB_PASSWORD": "SecretValueAlpha1"})
+    calls.clear()
+    pat1 = provider.get_secret_redaction_pattern("akira")
+    assert pat1 is not None and pat1.search("SecretValueAlpha1") is not None
+    assert sum(1 for c in calls if "--decrypt" in c["argv"]) == 1
+
+    pat2 = provider.get_secret_redaction_pattern("akira")
+    assert pat2 is pat1
+    assert sum(1 for c in calls if "--decrypt" in c["argv"]) == 1
+
+    # TTL expiry forces re-decrypt.
+    time.sleep(0.18)
+    pat3 = provider.get_secret_redaction_pattern("akira")
+    assert pat3 is not None
+    assert sum(1 for c in calls if "--decrypt" in c["argv"]) == 2
+
+    # mtime_ns bump forces re-decrypt.
+    enc_path = secrets_dir / "akira.enc.yaml"
+    st = os.lstat(enc_path)
+    os.utime(enc_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    pat4 = provider.get_secret_redaction_pattern("akira")
+    assert pat4 is not None
+    assert sum(1 for c in calls if "--decrypt" in c["argv"]) == 3
+
+    # upsert invalidates cache.
+    provider.upsert_secrets("akira", {"API_TOKEN": "SecretValueBeta2"})
+    calls.clear()
+    pat5 = provider.get_secret_redaction_pattern("akira")
+    assert pat5 is not None and pat5.search("SecretValueBeta2") is not None
+    assert sum(1 for c in calls if "--decrypt" in c["argv"]) == 1
+
+    # clear_redaction_cache() invalidates cache.
+    provider.clear_redaction_cache()
+    calls.clear()
+    pat6 = provider.get_secret_redaction_pattern("akira")
+    assert pat6 is not None
+    assert sum(1 for c in calls if "--decrypt" in c["argv"]) == 1
+
+    # Fail-closed when .enc.yaml exists and decrypt fails.
+    def _failing_runner(argv: list[str], *, input_bytes: bytes | None = None, env: dict[str, str], timeout_s: int):
+        del input_bytes, env, timeout_s
+        if "--version" in argv:
+            return SimpleNamespace(returncode=0, stdout=b"sops 3.13.3", stderr=b"")
+        return SimpleNamespace(returncode=1, stdout=b"", stderr=b"decrypt failed")
+
+    failing_provider = SopsAgeSecretProvider(
+        secrets_dir=secrets_dir,
+        age_key_file=key_file,
+        age_recipients=(_TEST_RECIPIENT,),
+        subprocess_runner=_failing_runner,
+    )
+    with pytest.raises(SopsOperationError):
+        failing_provider.get_secret_redaction_pattern("akira")
+
+    # delete_secret / remove_secrets_file invalidate cache cleanly.
+    provider.delete_secret("akira", "API_TOKEN")
+    calls.clear()
+    pat7 = provider.get_secret_redaction_pattern("akira")
+    assert pat7 is not None and pat7.search("SecretValueBeta2") is None
+    assert sum(1 for c in calls if "--decrypt" in c["argv"]) == 1
+
+    assert provider.remove_secrets_file("akira") is True
+    assert provider.get_secret_redaction_pattern("akira") is None
