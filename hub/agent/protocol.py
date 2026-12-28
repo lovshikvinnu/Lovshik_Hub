@@ -7,6 +7,7 @@ Plane-separation rule: this module must NEVER import FastAPI, Starlette,
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from enum import StrEnum
 import ipaddress
 import json
@@ -26,7 +27,12 @@ from hub.agent.secrets_provider import (
 PROTOCOL_VERSION = "1.0"
 MAX_REQUEST_BYTES = 1_048_576  # 1 MiB
 MAX_RESPONSE_BYTES = 4_194_304  # 4 MiB
+MAX_STREAM_FRAME_BYTES = 65_536  # 64 KiB
 FRAME_HEADER_STRUCT = struct.Struct("!I")
+
+_RFC3339_UTC_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|\+00:00)"
+)
 
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _OP_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -232,6 +238,9 @@ class AgentOp(StrEnum):
     LIST_SECRET_KEYS = "list_secret_keys"
     UPSERT_SECRETS = "upsert_secrets"
     DELETE_SECRET = "delete_secret"
+    READ_LOGS = "read_logs"
+    STREAM_LOGS = "stream_logs"
+    GET_TELEMETRY = "get_telemetry"
 
 
 class AgentErrorCode(StrEnum):
@@ -1055,3 +1064,163 @@ class DeleteSecretParams(BaseModel):
     @classmethod
     def _validate_delete_key_name(cls, value: str) -> str:
         return validate_secret_key_name(value)
+
+
+def _validate_rfc3339_utc(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or "\x00" in value:
+        raise ValueError("since must be a valid RFC 3339 UTC timestamp string.")
+    cleaned = value.strip()
+    if not _RFC3339_UTC_RE.fullmatch(cleaned):
+        raise ValueError("since must be a strict RFC 3339 UTC timestamp ending in Z or +00:00.")
+    # Truncate fractional seconds to 6 digits for Python fromisoformat validation.
+    norm = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+    if "." in norm:
+        head, tail = norm.split(".", 1)
+        frac, tz = tail.split("+", 1)
+        norm = f"{head}.{frac[:6]}+{tz}"
+    try:
+        datetime.fromisoformat(norm)
+    except ValueError as exc:
+        raise ValueError("since must be a valid calendar timestamp.") from exc
+    return cleaned
+
+
+class ReadLogsParams(BaseModel):
+    """Parameters for bounded historical ``read_logs`` IPC query."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str
+    service: str | None = None
+    tail: int = 200
+    since: str | None = None
+    stream: Literal["all", "stdout", "stderr"] = "all"
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_logs_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+    @field_validator("service")
+    @classmethod
+    def _validate_logs_service(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or "\x00" in value or not _SERVICE_NAME_RE.fullmatch(value):
+            raise ValueError("Invalid service name.")
+        return value
+
+    @field_validator("tail", mode="before")
+    @classmethod
+    def _validate_logs_tail(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "tail", lo=1, hi=2000)
+
+    @field_validator("since")
+    @classmethod
+    def _validate_logs_since(cls, value: str | None) -> str | None:
+        return _validate_rfc3339_utc(value)
+
+
+class StreamLogsParams(BaseModel):
+    """Parameters for live ``stream_logs`` IPC streaming session."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str
+    service: str | None = None
+    tail: int = 50
+    since: str | None = None
+    last_event_id: str | None = None
+    stream: Literal["all", "stdout", "stderr"] = "all"
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_stream_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+    @field_validator("service")
+    @classmethod
+    def _validate_stream_service(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or "\x00" in value or not _SERVICE_NAME_RE.fullmatch(value):
+            raise ValueError("Invalid service name.")
+        return value
+
+    @field_validator("tail", mode="before")
+    @classmethod
+    def _validate_stream_tail(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "tail", lo=0, hi=500)
+
+    @field_validator("since")
+    @classmethod
+    def _validate_stream_since(cls, value: str | None) -> str | None:
+        return _validate_rfc3339_utc(value)
+
+    @field_validator("last_event_id")
+    @classmethod
+    def _validate_last_event_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or len(value) > 160:
+            raise ValueError("last_event_id must be a string up to 160 characters.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("last_event_id must not contain control characters.")
+        return value
+
+
+class GetTelemetryParams(BaseModel):
+    """Parameters for read-only ``get_telemetry`` IPC snapshot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    include_apps: bool = True
+    app_id: str | None = None
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_telemetry_app_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+
+class AgentStreamFrame(BaseModel):
+    """Single framed SSE event sent after the ``stream_logs`` handshake response."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: Literal["log", "heartbeat", "end", "error"]
+    event_id: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+def read_stream_frame(
+    sock: socket.socket,
+    *,
+    max_bytes: int = MAX_STREAM_FRAME_BYTES,
+) -> AgentStreamFrame:
+    """Read and validate one ``AgentStreamFrame`` capped at ``MAX_STREAM_FRAME_BYTES``."""
+    raw = read_frame(sock, max_bytes=max_bytes)
+    try:
+        return AgentStreamFrame.model_validate(raw)
+    except Exception as exc:
+        raise ProtocolError("Invalid stream frame payload.") from exc
+
+
+def write_stream_frame(
+    sock: socket.socket,
+    frame: AgentStreamFrame,
+    *,
+    max_bytes: int = MAX_STREAM_FRAME_BYTES,
+) -> None:
+    """Encode and transmit one ``AgentStreamFrame`` capped at ``MAX_STREAM_FRAME_BYTES``."""
+    write_frame(sock, frame, max_bytes=max_bytes)

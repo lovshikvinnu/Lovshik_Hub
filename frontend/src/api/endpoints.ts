@@ -1,6 +1,8 @@
 import { apiFetch } from "./client";
 import type {
   AppDetail,
+  AppLogsResponse,
+  AppMetricsResponse,
   AppOverridesView,
   AppOverrideVersion,
   AppRuntimeResponse,
@@ -21,6 +23,7 @@ import type {
   RouteItem,
   RoutesSyncResponse,
   SecretUpsertRequest,
+  SystemStatusResponse,
 } from "./types";
 
 export const authApi = {
@@ -220,5 +223,39 @@ export const auditApi = {
     if (params.target_id) qs.set("target_id", params.target_id);
     if (params.outcome) qs.set("outcome", params.outcome);
     return apiFetch<CursorPage<AuditEvent>>(`/api/v1/audit-logs?${qs.toString()}`);
+  },
+};
+
+export interface LogsQueryParams {
+  service?: string;
+  tail?: number;
+  since?: string;
+  stream?: "all" | "stdout" | "stderr";
+}
+
+export const observabilityApi = {
+  getSystemStatus: () =>
+    apiFetch<SystemStatusResponse>("/api/v1/system/status"),
+  getAppMetrics: (appId: string) =>
+    apiFetch<AppMetricsResponse>(`/api/v1/apps/${encodeURIComponent(appId)}/metrics`),
+  getAppLogs: (appId: string, params: LogsQueryParams = {}) => {
+    const qs = new URLSearchParams();
+    if (params.service) qs.set("service", params.service);
+    if (params.tail !== undefined) qs.set("tail", String(params.tail));
+    if (params.since) qs.set("since", params.since);
+    if (params.stream && params.stream !== "all") qs.set("stream", params.stream);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<AppLogsResponse>(
+      `/api/v1/apps/${encodeURIComponent(appId)}/logs${suffix}`,
+    );
+  },
+  buildLogsStreamUrl: (appId: string, params: LogsQueryParams = {}) => {
+    const qs = new URLSearchParams();
+    if (params.service) qs.set("service", params.service);
+    if (params.tail !== undefined) qs.set("tail", String(params.tail));
+    if (params.since) qs.set("since", params.since);
+    if (params.stream && params.stream !== "all") qs.set("stream", params.stream);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return `/api/v1/apps/${encodeURIComponent(appId)}/logs/stream${suffix}`;
   },
 };

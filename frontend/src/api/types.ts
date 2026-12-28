@@ -305,3 +305,142 @@ export interface SecretUpsertRequest {
   secrets: Record<string, string>;
   reason: string;
 }
+
+// --- M4 Observability Contracts ---
+
+export interface LogEntry {
+  id: string;
+  timestamp: string;
+  service: string;
+  container_id: string;
+  stream: "stdout" | "stderr";
+  message: string;
+  truncated: boolean;
+}
+
+export interface AppLogsResponse {
+  app_id: string;
+  service: string | null;
+  services: string[];
+  since: string | null;
+  tail: number;
+  truncated: boolean;
+  last_event_id: string | null;
+  entries: LogEntry[];
+}
+
+export interface DiskMountMetric {
+  mount: string;
+  total_bytes: number;
+  used_bytes: number;
+  available_bytes: number;
+  used_percent: number;
+  same_fs_as_root: boolean;
+}
+
+export interface HostMemoryMetric {
+  total_bytes: number;
+  available_bytes: number;
+  used_bytes: number;
+  swap_total_bytes: number;
+  swap_used_bytes: number;
+}
+
+export interface HostTelemetry {
+  cpu_percent: number | null;
+  cpu_count: number;
+  load_avg: number[];
+  uptime_seconds: number | null;
+  memory: HostMemoryMetric;
+  disks: DiskMountMetric[];
+}
+
+export interface DockerStatus {
+  reachable: boolean;
+  version: string | null;
+  api_version: string | null;
+  compose_available: boolean;
+  compose_version: string | null;
+  cgroup_driver: string | null;
+  cgroup_version: string | null;
+  mem_limit_supported: boolean | null;
+  swap_limit_supported: boolean | null;
+  pids_limit_supported: boolean | null;
+}
+
+export interface CaddyStatus {
+  reachable: boolean;
+  status: string | null;
+  uptime_seconds: number | null;
+}
+
+export interface ContainersSummary {
+  total: number;
+  running: number;
+  stopped: number;
+  unhealthy: number;
+  restarting: number;
+}
+
+export interface MemoryBudget {
+  mode: "warn" | "enforce";
+  reserve_mb: number;
+  total_mb: number;
+  allocatable_mb: number;
+  allocated_limits_mb: number;
+  available_mb: number;
+}
+
+export interface TelemetryWarning {
+  code: string;
+  severity: "warning" | "critical";
+  target: string;
+  message: string;
+}
+
+export interface ContainerMetric {
+  id: string;
+  name: string;
+  service: string;
+  state: string;
+  health_status: string;
+  restart_count: number;
+  oom_killed: boolean;
+  exit_code: number | null;
+  started_at: string | null;
+  uptime_seconds: number | null;
+  cpu_percent: number | null;
+  cpu_limit_cores: number | null;
+  mem_usage_bytes: number | null;
+  mem_limit_bytes: number | null;
+  mem_percent: number | null;
+  pids_current: number | null;
+  pids_limit: number | null;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
+}
+
+export interface AppTelemetrySummary {
+  app_id: string;
+  containers: ContainerMetric[];
+}
+
+export interface SystemStatusResponse {
+  status: "healthy" | "degraded";
+  agent_reachable: boolean;
+  collected_at: string;
+  host: HostTelemetry | null;
+  docker: DockerStatus;
+  caddy: CaddyStatus;
+  containers_summary: ContainersSummary;
+  memory_budget: MemoryBudget;
+  apps: AppTelemetrySummary[];
+  warnings: TelemetryWarning[];
+}
+
+export interface AppMetricsResponse {
+  app_id: string;
+  collected_at: string;
+  containers: ContainerMetric[];
+  warnings: TelemetryWarning[];
+}

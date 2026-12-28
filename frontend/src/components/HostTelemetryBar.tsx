@@ -1,0 +1,107 @@
+import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, Cpu, HardDrive, MemoryStick, ServerOff } from "lucide-react";
+import { observabilityApi } from "../api/endpoints";
+
+function formatGiB(bytes: number): string {
+  return (bytes / (1024 * 1024 * 1024)).toFixed(1);
+}
+
+export function HostTelemetryBar() {
+  const query = useQuery({
+    queryKey: ["system-status"],
+    queryFn: () => observabilityApi.getSystemStatus(),
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+  });
+
+  const data = query.data;
+  if (!data) {
+    return null;
+  }
+
+  if (!data.agent_reachable) {
+    return (
+      <Link
+        to="/system"
+        className="flex items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-950/30 px-4 py-1.5 text-xs text-amber-200 transition hover:bg-amber-950/50 sm:px-6"
+      >
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <ServerOff className="h-3.5 w-3.5 text-amber-400" />
+          Agent Offline (Degraded)
+        </span>
+        <span className="text-[11px] text-amber-300/80">View system status →</span>
+      </Link>
+    );
+  }
+
+  const rootDisk = data.host?.disks.find((d) => d.mount === "/");
+  const hasCritical = data.warnings.some((w) => w.severity === "critical");
+  const warnCount = data.warnings.length;
+
+  return (
+    <Link
+      to="/system"
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-slate-800/80 bg-slate-900/50 px-4 py-1.5 text-[11px] text-slate-300 transition hover:bg-slate-800/60 sm:px-6"
+    >
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span className="inline-flex items-center gap-1 tabular-nums">
+          <Cpu className="h-3.5 w-3.5 text-sky-400" />
+          <span className="text-slate-400">CPU</span>{" "}
+          <span className="font-mono text-slate-100">
+            {data.host?.cpu_percent !== null && data.host?.cpu_percent !== undefined
+              ? `${data.host.cpu_percent.toFixed(1)}%`
+              : "—"}
+          </span>
+        </span>
+        {data.host && (
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <MemoryStick className="h-3.5 w-3.5 text-emerald-400" />
+            <span className="text-slate-400">RAM</span>{" "}
+            <span className="font-mono text-slate-100">
+              {formatGiB(data.host.memory.available_bytes)} / {formatGiB(data.host.memory.total_bytes)} GiB
+            </span>
+          </span>
+        )}
+        {rootDisk && (
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <HardDrive className="h-3.5 w-3.5 text-violet-400" />
+            <span className="text-slate-400">/</span>{" "}
+            <span className="font-mono text-slate-100">{rootDisk.used_percent.toFixed(1)}%</span>
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-3">
+        <span className="inline-flex items-center gap-1">
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              data.docker.reachable ? "bg-emerald-400" : "bg-rose-400"
+            }`}
+          />
+          Docker
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              data.caddy.reachable ? "bg-emerald-400" : "bg-amber-400"
+            }`}
+          />
+          Caddy
+        </span>
+        {warnCount > 0 && (
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
+              hasCritical
+                ? "border-rose-500/40 bg-rose-950/60 text-rose-200"
+                : "border-amber-500/40 bg-amber-950/60 text-amber-200"
+            }`}
+          >
+            <AlertTriangle className="h-3 w-3" />
+            {warnCount} {warnCount === 1 ? "warning" : "warnings"}
+          </span>
+        )}
+      </div>
+    </Link>
+  );
+}

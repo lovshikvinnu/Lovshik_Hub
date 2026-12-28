@@ -165,8 +165,24 @@ class Settings(BaseModel):
 
     # M3 operator override ceilings, SOPS + age configuration, and UI serving flags.
     # SOPS/age and UI paths are NOT required to exist on disk at Settings construction time.
-    max_memory_mb: int = Field(default=4096, ge=64, le=131072)
+    # M4 lowers default max_memory_mb ceiling from 4096 -> 2048 MB (HQ Condition 2).
+    max_memory_mb: int = Field(default=2048, ge=64, le=131072)
     max_cpus: float = Field(default=4.0, ge=0.1, le=128.0)
+
+    # M4 runtime guardrails, host telemetry, and live log streaming settings.
+    default_memory_mb: int = Field(default=512, ge=64, le=131072)
+    allow_container_swap: bool = False
+    default_cpus: float = Field(default=1.0, ge=0.1, le=128.0)
+    default_pids_limit: int = Field(default=256, ge=16, le=65536)
+    max_pids_limit: int = Field(default=1024, ge=16, le=65536)
+    host_memory_reserve_mb: int = Field(default=1536, ge=256, le=65536)
+    memory_budget_mode: Literal["warn", "enforce"] = "warn"
+    restart_loop_threshold: int = Field(default=3, ge=1, le=100)
+    telemetry_cache_ttl_s: float = Field(default=5.0, ge=0.5, le=60.0)
+    log_max_concurrent_streams: int = Field(default=4, ge=1, le=16)
+    log_stream_max_duration_s: int = Field(default=1800, ge=10, le=86400)
+    log_stream_idle_timeout_s: int = Field(default=300, ge=10, le=3600)
+    log_stream_heartbeat_s: float = Field(default=15.0, ge=1.0, le=60.0)
     sops_binary: str = "sops"
     sops_age_key_file: Path | None = None
     sops_age_recipients: tuple[str, ...] = ()
@@ -286,6 +302,77 @@ class Settings(BaseModel):
     def _validate_max_cpus(cls, value: Any) -> float:
         return _validate_strict_float(value, "HUB_MAX_CPUS")
 
+    @field_validator("default_memory_mb", mode="before")
+    @classmethod
+    def _validate_default_memory_mb(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_DEFAULT_MEMORY_MB")
+
+    @field_validator("allow_container_swap", mode="before")
+    @classmethod
+    def _validate_allow_container_swap(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return _parse_bool(value, "HUB_ALLOW_CONTAINER_SWAP")
+        raise ValueError("HUB_ALLOW_CONTAINER_SWAP must be a boolean ('true'/'false').")
+
+    @field_validator("default_cpus", mode="before")
+    @classmethod
+    def _validate_default_cpus(cls, value: Any) -> float:
+        return _validate_strict_float(value, "HUB_DEFAULT_CPUS")
+
+    @field_validator("default_pids_limit", mode="before")
+    @classmethod
+    def _validate_default_pids_limit(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_DEFAULT_PIDS_LIMIT")
+
+    @field_validator("max_pids_limit", mode="before")
+    @classmethod
+    def _validate_max_pids_limit(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_MAX_PIDS_LIMIT")
+
+    @field_validator("host_memory_reserve_mb", mode="before")
+    @classmethod
+    def _validate_host_memory_reserve_mb(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_HOST_MEMORY_RESERVE_MB")
+
+    @field_validator("memory_budget_mode", mode="before")
+    @classmethod
+    def _validate_memory_budget_mode(cls, value: Any) -> str:
+        if not isinstance(value, str) or value not in ("warn", "enforce"):
+            raise ValueError("HUB_MEMORY_BUDGET_MODE must be 'warn' or 'enforce'.")
+        return value
+
+    @field_validator("restart_loop_threshold", mode="before")
+    @classmethod
+    def _validate_restart_loop_threshold(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_RESTART_LOOP_THRESHOLD")
+
+    @field_validator("telemetry_cache_ttl_s", mode="before")
+    @classmethod
+    def _validate_telemetry_cache_ttl_s(cls, value: Any) -> float:
+        return _validate_strict_float(value, "HUB_TELEMETRY_CACHE_TTL_S")
+
+    @field_validator("log_max_concurrent_streams", mode="before")
+    @classmethod
+    def _validate_log_max_concurrent_streams(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_LOG_MAX_CONCURRENT_STREAMS")
+
+    @field_validator("log_stream_max_duration_s", mode="before")
+    @classmethod
+    def _validate_log_stream_max_duration_s(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_LOG_STREAM_MAX_DURATION_S")
+
+    @field_validator("log_stream_idle_timeout_s", mode="before")
+    @classmethod
+    def _validate_log_stream_idle_timeout_s(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_LOG_STREAM_IDLE_TIMEOUT_S")
+
+    @field_validator("log_stream_heartbeat_s", mode="before")
+    @classmethod
+    def _validate_log_stream_heartbeat_s(cls, value: Any) -> float:
+        return _validate_strict_float(value, "HUB_LOG_STREAM_HEARTBEAT_S")
+
     @field_validator("sops_binary", mode="before")
     @classmethod
     def _validate_sops_binary(cls, value: Any) -> str:
@@ -386,6 +473,18 @@ class Settings(BaseModel):
             raise ValueError(
                 "Wildcard port binding (HUB_ALLOW_WILDCARD_PORT_BIND=true) is forbidden when HUB_ENV=development."
             )
+        if self.default_memory_mb > self.max_memory_mb:
+            raise ValueError(
+                "HUB_DEFAULT_MEMORY_MB must be less than or equal to HUB_MAX_MEMORY_MB."
+            )
+        if self.default_cpus > self.max_cpus:
+            raise ValueError(
+                "HUB_DEFAULT_CPUS must be less than or equal to HUB_MAX_CPUS."
+            )
+        if self.default_pids_limit > self.max_pids_limit:
+            raise ValueError(
+                "HUB_DEFAULT_PIDS_LIMIT must be less than or equal to HUB_MAX_PIDS_LIMIT."
+            )
         return self
 
     @classmethod
@@ -462,6 +561,35 @@ class Settings(BaseModel):
             kwargs["serve_ui"] = _parse_bool(source["HUB_SERVE_UI"], "HUB_SERVE_UI")
         if "HUB_UI_DIST_DIR" in source:
             kwargs["ui_dist_dir"] = source["HUB_UI_DIST_DIR"]
+        if "HUB_DEFAULT_MEMORY_MB" in source:
+            kwargs["default_memory_mb"] = source["HUB_DEFAULT_MEMORY_MB"]
+        if "HUB_ALLOW_CONTAINER_SWAP" in source:
+            kwargs["allow_container_swap"] = _parse_bool(
+                source["HUB_ALLOW_CONTAINER_SWAP"],
+                "HUB_ALLOW_CONTAINER_SWAP",
+            )
+        if "HUB_DEFAULT_CPUS" in source:
+            kwargs["default_cpus"] = source["HUB_DEFAULT_CPUS"]
+        if "HUB_DEFAULT_PIDS_LIMIT" in source:
+            kwargs["default_pids_limit"] = source["HUB_DEFAULT_PIDS_LIMIT"]
+        if "HUB_MAX_PIDS_LIMIT" in source:
+            kwargs["max_pids_limit"] = source["HUB_MAX_PIDS_LIMIT"]
+        if "HUB_HOST_MEMORY_RESERVE_MB" in source:
+            kwargs["host_memory_reserve_mb"] = source["HUB_HOST_MEMORY_RESERVE_MB"]
+        if "HUB_MEMORY_BUDGET_MODE" in source:
+            kwargs["memory_budget_mode"] = source["HUB_MEMORY_BUDGET_MODE"]
+        if "HUB_RESTART_LOOP_THRESHOLD" in source:
+            kwargs["restart_loop_threshold"] = source["HUB_RESTART_LOOP_THRESHOLD"]
+        if "HUB_TELEMETRY_CACHE_TTL_S" in source:
+            kwargs["telemetry_cache_ttl_s"] = source["HUB_TELEMETRY_CACHE_TTL_S"]
+        if "HUB_LOG_MAX_CONCURRENT_STREAMS" in source:
+            kwargs["log_max_concurrent_streams"] = source["HUB_LOG_MAX_CONCURRENT_STREAMS"]
+        if "HUB_LOG_STREAM_MAX_DURATION_S" in source:
+            kwargs["log_stream_max_duration_s"] = source["HUB_LOG_STREAM_MAX_DURATION_S"]
+        if "HUB_LOG_STREAM_IDLE_TIMEOUT_S" in source:
+            kwargs["log_stream_idle_timeout_s"] = source["HUB_LOG_STREAM_IDLE_TIMEOUT_S"]
+        if "HUB_LOG_STREAM_HEARTBEAT_S" in source:
+            kwargs["log_stream_heartbeat_s"] = source["HUB_LOG_STREAM_HEARTBEAT_S"]
 
         return cls(**kwargs)
 

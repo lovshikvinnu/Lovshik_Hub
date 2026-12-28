@@ -129,7 +129,19 @@ def test_override_generation_tags_labels_networks_and_routing() -> None:
     assert "!reset []" in rendered
     assert "no-new-privileges:true" in rendered
     assert "mem_limit: 512m" in rendered
+    assert "memswap_limit: 512m" in rendered
+    assert "pids_limit: 256" in rendered
     assert "hub-akira" in rendered
+
+    # allow_container_swap=True omits memswap_limit.
+    doc_swap, _ = build_override_document(
+        params=params,
+        base_compose=base,
+        source_revision="a" * 40,
+        allow_container_swap=True,
+    )
+    assert "memswap_limit" not in doc_swap["services"]["web"]
+    assert doc_swap["services"]["web"]["pids_limit"] == 256
     assert image_tags["worker"] == "lovshik-hub/akira/worker:abcdef123456"
     assert "image" not in doc["services"]["web"]  # non-build git service keeps upstream image
     assert doc["services"]["worker"]["image"] == "lovshik-hub/akira/worker:abcdef123456"
@@ -215,6 +227,10 @@ def test_post_merge_security_gate_rejects_all_violations(tmp_path: Path) -> None
                 "web": {
                     "privileged": False,
                     "security_opt": ["no-new-privileges:true"],
+                    "mem_limit": str(512 * 1024 * 1024),
+                    "memswap_limit": str(512 * 1024 * 1024),
+                    "cpus": 1.0,
+                    "pids_limit": 256,
                     "ports": [{"target": 9090, "published": "19090", "protocol": "tcp", "host_ip": "127.0.0.1"}],
                     "networks": {"hub_internal": None},
                 }
@@ -226,6 +242,35 @@ def test_post_merge_security_gate_rejects_all_violations(tmp_path: Path) -> None
         canonical_project_dir=proj_dir,
         effective_config=eff,
     )
+
+    # Cgroup v2 guardrail rejections
+    base_ok = {
+        "mem_limit": str(512 * 1024 * 1024),
+        "memswap_limit": str(512 * 1024 * 1024),
+        "cpus": 1.0,
+        "pids_limit": 256,
+        "networks": {"hub_internal": None},
+    }
+    _check({"web": {k: v for k, v in base_ok.items() if k != "mem_limit"}})
+    _check({"web": {**base_ok, "mem_limit": "4096m"}})
+    _check({"web": {k: v for k, v in base_ok.items() if k != "memswap_limit"}})
+    _check({"web": {**base_ok, "memswap_limit": str(1024 * 1024 * 1024)}})
+    _check({"web": {**base_ok, "memswap_limit": "-1"}})
+    _check({"web": {k: v for k, v in base_ok.items() if k != "cpus"}})
+    _check({"web": {**base_ok, "cpus": 8.0}})
+    _check({"web": {k: v for k, v in base_ok.items() if k != "pids_limit"}})
+    _check({"web": {**base_ok, "pids_limit": 2048}})
+
+
+def test_caddy_compose_has_cgroup_v2_limits() -> None:
+    import yaml
+
+    caddy_cfg = yaml.safe_load((REPO_ROOT / "config" / "caddy" / "compose.caddy.yaml").read_text(encoding="utf-8"))
+    svc = caddy_cfg["services"]["hub-caddy"]
+    assert svc["mem_limit"] == "128m"
+    assert svc["memswap_limit"] == "128m"
+    assert svc["cpus"] == 0.5
+    assert svc["pids_limit"] == 64
 
 
 def test_log_tail_utf8_truncation_and_redaction() -> None:
@@ -251,7 +296,26 @@ def test_stack_manager_ephemeral_env_cleanup_health_timeout_pruning_stop_purge(t
 
     seen_env_existed: list[bool] = []
     commands: list[list[str]] = []
-    valid_cfg_json = json.dumps({"services": {"web": {"networks": {"hub_internal": None}}, "worker": {"networks": {"hub_internal": None}}}})
+    valid_cfg_json = json.dumps(
+        {
+            "services": {
+                "web": {
+                    "mem_limit": str(512 * 1024 * 1024),
+                    "memswap_limit": str(512 * 1024 * 1024),
+                    "cpus": 1.0,
+                    "pids_limit": 256,
+                    "networks": {"hub_internal": None},
+                },
+                "worker": {
+                    "mem_limit": str(512 * 1024 * 1024),
+                    "memswap_limit": str(512 * 1024 * 1024),
+                    "cpus": 1.0,
+                    "pids_limit": 256,
+                    "networks": {"hub_internal": None},
+                },
+            }
+        }
+    )
 
     def _runner(argv: list[str], *, timeout_s: int, env: dict[str, str]) -> _CmdResult:
         commands.append(argv)

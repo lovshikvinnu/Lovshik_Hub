@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 from typing import Any
 import uuid
 
@@ -28,6 +29,7 @@ from hub.agent.protocol import (
     AgentErrorCode,
     DeployStackParams,
     EffectiveConfig,
+    GetTelemetryParams,
     InspectStackParams,
     PurgeStackParams,
     RollbackTarget,
@@ -936,6 +938,43 @@ def dispatch_deployment(
         "wait_timeout_s": eff_bundle.health_wait_timeout_s,
         "poll_interval_s": eff_bundle.health_poll_interval_s,
     }
+
+    if settings.memory_budget_mode == "enforce" and action in ("deploy", "start"):
+        try:
+            telemetry = agent_client.get_telemetry(
+                GetTelemetryParams(include_apps=True),
+                request_id=f"{owner_req_id}_mem"[:64],
+                actor_id=actor_user.id,
+            )
+        except AgentClientError as exc:
+            raise map_agent_error_to_hub_api_error(exc) from exc
+
+        budget = telemetry.get("memory_budget") or {}
+        reserve_mb = int(budget.get("reserve_mb", settings.host_memory_reserve_mb))
+        allocatable_mb = int(budget.get("allocatable_mb", 0))
+        available_mb = int(budget.get("available_mb", 0))
+        allocated_limits_mb = int(budget.get("allocated_limits_mb", 0))
+
+        # Avoid double-counting this app's existing running container limits on redeploy.
+        existing_app_bytes = 0
+        for app_entry in telemetry.get("apps") or []:
+            if app_entry.get("app_id") == app_row.app_id:
+                for cont in app_entry.get("containers") or []:
+                    if cont.get("state") == "running" and isinstance(cont.get("mem_limit_bytes"), int):
+                        existing_app_bytes += int(cont["mem_limit_bytes"])
+        existing_app_mb = existing_app_bytes // (1024 * 1024)
+        requested_mb = math.ceil(float(eff_cfg.memory_mb))
+        projected_allocated_mb = max(0, allocated_limits_mb - existing_app_mb) + requested_mb
+
+        if available_mb < reserve_mb or projected_allocated_mb > allocatable_mb:
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                (
+                    f"Host memory budget exceeded in enforce mode "
+                    f"(available={available_mb} MB, reserve={reserve_mb} MB, "
+                    f"projected={projected_allocated_mb} MB, allocatable={allocatable_mb} MB)."
+                ),
+            )
 
     _acquire_operation_lock(
         db,

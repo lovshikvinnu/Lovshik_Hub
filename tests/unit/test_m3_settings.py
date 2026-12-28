@@ -16,7 +16,7 @@ _VALID_AGE_RECIPIENT_2 = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqy
 
 def test_m3_settings_defaults_boot_without_sops_or_ui_on_disk() -> None:
     settings = Settings.from_env({})
-    assert settings.max_memory_mb == 4096
+    assert settings.max_memory_mb == 2048
     assert settings.max_cpus == 4.0
     assert settings.sops_binary == "sops"
     assert settings.sops_age_key_file is None

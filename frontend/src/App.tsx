@@ -9,6 +9,7 @@ import { AppsOverviewPage } from "./pages/AppsOverviewPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { RoutesPage } from "./pages/RoutesPage";
+import { SystemStatusPage } from "./pages/SystemStatusPage";
 
 export function createQueryClient() {
   return new QueryClient({
@@ -36,6 +37,7 @@ export function AppRoutes() {
         <Route path="/apps" element={<AppsOverviewPage />} />
         <Route path="/apps/:appId" element={<AppDetailShellPage />} />
         <Route path="/routes" element={<RoutesPage />} />
+        <Route path="/system" element={<SystemStatusPage />} />
         <Route path="/audit-logs" element={<AuditLogsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/apps" replace />} />
