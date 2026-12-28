@@ -13,6 +13,7 @@ import { PortsTab } from "./app-detail/PortsTab";
 import { OverridesTab } from "./app-detail/OverridesTab";
 import { SecretsTab } from "./app-detail/SecretsTab";
 import { LogsTab } from "./app-detail/LogsTab";
+import { BackupsTab } from "./app-detail/BackupsTab";
 
 const TABS = [
   { id: "overview", label: "Overview" },
@@ -23,6 +24,7 @@ const TABS = [
   { id: "overrides", label: "Overrides" },
   { id: "secrets", label: "Secrets" },
   { id: "logs", label: "Logs" },
+  { id: "backups", label: "Backups" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -272,6 +274,7 @@ export function AppDetailShellPage() {
       {activeTab === "overrides" && <OverridesTab app={app} />}
       {activeTab === "secrets" && <SecretsTab app={app} />}
       {activeTab === "logs" && <LogsTab app={app} />}
+      {activeTab === "backups" && <BackupsTab app={app} />}
     </div>
   );
 }

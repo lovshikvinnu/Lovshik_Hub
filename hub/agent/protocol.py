@@ -241,6 +241,13 @@ class AgentOp(StrEnum):
     READ_LOGS = "read_logs"
     STREAM_LOGS = "stream_logs"
     GET_TELEMETRY = "get_telemetry"
+    GET_BACKUP_REPO_STATUS = "get_backup_repo_status"
+    INIT_BACKUP_REPO = "init_backup_repo"
+    RUN_PRE_BACKUP_HOOK = "run_pre_backup_hook"
+    RUN_BACKUP = "run_backup"
+    PRUNE_BACKUPS = "prune_backups"
+    CHECK_BACKUP_REPO = "check_backup_repo"
+    RESTORE_BACKUP = "restore_backup"
 
 
 class AgentErrorCode(StrEnum):
@@ -492,7 +499,7 @@ class AgentRequest(BaseModel):
     request_id: str
     correlation: AgentCorrelation = Field(default_factory=AgentCorrelation)
     op: str
-    timeout_seconds: float = Field(default=10.0, gt=0.0, le=600.0)
+    timeout_seconds: float = Field(default=10.0, gt=0.0, le=7200.0)
     params: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("request_id")
@@ -519,9 +526,26 @@ class AgentRequest(BaseModel):
             raise ValueError("timeout_seconds must be finite.")
         return parsed
 
+    @model_validator(mode="after")
+    def _validate_op_timeout(self) -> AgentRequest:
+        if (
+            self.op
+            not in (
+                AgentOp.RUN_BACKUP.value,
+                AgentOp.RESTORE_BACKUP.value,
+                AgentOp.PRUNE_BACKUPS.value,
+                AgentOp.CHECK_BACKUP_REPO.value,
+            )
+            and self.timeout_seconds > 600.0
+        ):
+            raise ValueError("timeout_seconds must not exceed 600.0 for this operation.")
+        return self
+
     def __repr__(self) -> str:
         safe_params = (
-            "{'<redacted secrets>'}" if self.op == AgentOp.UPSERT_SECRETS.value else repr(self.params)
+            "{'<redacted secrets>'}"
+            if self.op in (AgentOp.UPSERT_SECRETS.value, AgentOp.RUN_PRE_BACKUP_HOOK.value)
+            else repr(self.params)
         )
         return (
             f"AgentRequest(protocol_version={self.protocol_version!r}, "
@@ -1224,3 +1248,247 @@ def write_stream_frame(
 ) -> None:
     """Encode and transmit one ``AgentStreamFrame`` capped at ``MAX_STREAM_FRAME_BYTES``."""
     write_frame(sock, frame, max_bytes=max_bytes)
+
+
+_BACKUP_SAFE_SEGMENT_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
+_BACKUP_SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{8,64}")
+_BACKUP_TAG_RE = re.compile(r"[a-zA-Z0-9:_./-]{1,64}")
+_VOLUME_NAME_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
+
+
+class GetBackupRepoStatusParams(BaseModel):
+    """Empty parameter payload for ``get_backup_repo_status``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class InitBackupRepoParams(BaseModel):
+    """Parameters for ``init_backup_repo`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    confirm_init: Literal[True]
+
+
+class RunPreBackupHookParams(BaseModel):
+    """Parameters for ``run_pre_backup_hook`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str
+    service: str
+    executable: str
+    args: list[str] = Field(default_factory=list, repr=False)
+    timeout_s: int = 60
+    working_dir: str | None = None
+    backup_volume_mount_paths: list[str] = Field(default_factory=list)
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_hook_app_id(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("app_id must match ^[a-z][a-z0-9-]{1,30}[a-z0-9]$.")
+        return value
+
+    @field_validator("service")
+    @classmethod
+    def _validate_hook_service(cls, value: str) -> str:
+        if not isinstance(value, str) or "\x00" in value or not _SERVICE_NAME_RE.fullmatch(value):
+            raise ValueError("Invalid hook service name.")
+        return value
+
+    @field_validator("executable")
+    @classmethod
+    def _validate_hook_exec(cls, value: str) -> str:
+        if not isinstance(value, str) or not value or "\x00" in value or len(value) > 128:
+            raise ValueError("Invalid hook executable.")
+        return value
+
+    @field_validator("timeout_s", mode="before")
+    @classmethod
+    def _validate_hook_timeout(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "timeout_s", lo=1, hi=300)
+
+    def __repr__(self) -> str:
+        return (
+            f"RunPreBackupHookParams(app_id={self.app_id!r}, service={self.service!r}, "
+            f"executable={self.executable!r}, arg_count={len(self.args)})"
+        )
+
+
+class RunBackupParams(BaseModel):
+    """Parameters for ``run_backup`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    backup_id: str
+    layer: Literal["layer1", "layer2"]
+    app_id: str | None = None
+    staging_subdir: str | None = None
+    volumes: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    consistency_mode: Literal["volume_only", "hook_plus_volume", "sqlite_backup_api"] = "volume_only"
+
+    @field_validator("backup_id")
+    @classmethod
+    def _validate_backup_id(cls, value: str) -> str:
+        if not isinstance(value, str) or not _BACKUP_SAFE_SEGMENT_RE.fullmatch(value):
+            raise ValueError("Invalid backup_id.")
+        return value
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_bkp_app_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("Invalid app_id.")
+        return value
+
+    @field_validator("staging_subdir")
+    @classmethod
+    def _validate_staging_subdir(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _BACKUP_SAFE_SEGMENT_RE.fullmatch(value):
+            raise ValueError("Invalid staging_subdir.")
+        return value
+
+    @field_validator("volumes")
+    @classmethod
+    def _validate_bkp_volumes(cls, value: list[str]) -> list[str]:
+        for vol in value:
+            if not isinstance(vol, str) or not _VOLUME_NAME_RE.fullmatch(vol):
+                raise ValueError("Invalid volume name.")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def _validate_bkp_tags(cls, value: list[str]) -> list[str]:
+        if len(value) > 16:
+            raise ValueError("At most 16 tags allowed.")
+        for tag in value:
+            if not isinstance(tag, str) or tag.startswith("-") or not _BACKUP_TAG_RE.fullmatch(tag):
+                raise ValueError("Invalid tag format.")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_layer_fields(self) -> RunBackupParams:
+        if self.layer == "layer1":
+            if self.app_id is not None or self.volumes:
+                raise ValueError("Layer 1 backups must not specify app_id or volumes.")
+            if not self.staging_subdir:
+                raise ValueError("Layer 1 backups require staging_subdir.")
+        else:
+            if not self.app_id:
+                raise ValueError("Layer 2 backups require app_id.")
+            if not self.volumes:
+                raise ValueError("Layer 2 backups require at least one volume.")
+            if self.staging_subdir is not None:
+                raise ValueError("Layer 2 backups must not specify staging_subdir.")
+        return self
+
+
+class PruneBackupsParams(BaseModel):
+    """Parameters for ``prune_backups`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    keep_last: int = 7
+    keep_daily: int = 7
+    keep_weekly: int = 4
+    keep_monthly: int = 6
+    dry_run: bool = True
+    confirm_prune: bool = False
+    tags: list[str] = Field(default_factory=list)
+
+    @field_validator("keep_last", mode="before")
+    @classmethod
+    def _validate_keep_last(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "keep_last", lo=1, hi=3650)
+
+    @field_validator("keep_daily", "keep_weekly", "keep_monthly", mode="before")
+    @classmethod
+    def _validate_keep_others(cls, value: Any) -> int:
+        return _validate_strict_int_range(value, "retention count", lo=0, hi=3650)
+
+    @field_validator("tags")
+    @classmethod
+    def _validate_prune_tags(cls, value: list[str]) -> list[str]:
+        if len(value) > 16:
+            raise ValueError("At most 16 tags allowed.")
+        for tag in value:
+            if not isinstance(tag, str) or tag.startswith("-") or not _BACKUP_TAG_RE.fullmatch(tag):
+                raise ValueError("Invalid tag format.")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_prune_confirm(self) -> PruneBackupsParams:
+        if not self.dry_run and not self.confirm_prune:
+            raise ValueError("confirm_prune=True is required when dry_run=False.")
+        return self
+
+
+class CheckBackupRepoParams(BaseModel):
+    """Parameters for ``check_backup_repo`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    read_data_subset: Literal["none", "5%", "10%", "all"] = "none"
+
+
+class RestoreBackupParams(BaseModel):
+    """Parameters for ``restore_backup`` IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    restore_job_id: str
+    snapshot_id: str
+    target_layer: Literal["layer1", "layer2"]
+    mode: Literal["drill", "stage", "live"]
+    app_id: str | None = None
+    target_volumes: list[str] = Field(default_factory=list)
+
+    @field_validator("restore_job_id")
+    @classmethod
+    def _validate_restore_job_id(cls, value: str) -> str:
+        if not isinstance(value, str) or not _BACKUP_SAFE_SEGMENT_RE.fullmatch(value):
+            raise ValueError("Invalid restore_job_id.")
+        return value
+
+    @field_validator("snapshot_id")
+    @classmethod
+    def _validate_restore_snapshot_id(cls, value: str) -> str:
+        if not isinstance(value, str) or not _BACKUP_SNAPSHOT_ID_RE.fullmatch(value):
+            raise ValueError("Invalid snapshot_id.")
+        return value
+
+    @field_validator("app_id")
+    @classmethod
+    def _validate_restore_app_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _APP_ID_RE.fullmatch(value):
+            raise ValueError("Invalid app_id.")
+        return value
+
+    @field_validator("target_volumes")
+    @classmethod
+    def _validate_restore_volumes(cls, value: list[str]) -> list[str]:
+        for vol in value:
+            if not isinstance(vol, str) or not _VOLUME_NAME_RE.fullmatch(vol):
+                raise ValueError("Invalid volume name.")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_restore_mode_layer(self) -> RestoreBackupParams:
+        if self.target_layer == "layer1" and self.mode == "live":
+            raise ValueError("Layer 1 live restore is forbidden; use 'stage' for offline cutover.")
+        if self.target_layer == "layer2" and self.mode == "stage":
+            raise ValueError("Layer 2 stage restore is forbidden; use 'drill' or 'live'.")
+        if self.target_layer == "layer2":
+            if not self.app_id:
+                raise ValueError("Layer 2 restore requires app_id.")
+            if not self.target_volumes:
+                raise ValueError("Layer 2 restore requires at least one target volume.")
+        return self

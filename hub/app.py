@@ -24,6 +24,7 @@ from hub.api.middleware import RequestIDMiddleware
 from hub.api.routes import (
     apps_router,
     audit_router,
+    backups_router,
     deployments_router,
     health_router,
     observability_router,
@@ -33,6 +34,12 @@ from hub.api.routes import (
     public_auth_router,
     routes_router,
     secrets_router,
+)
+from hub.backups.scheduler import BackupScheduler
+from hub.backups.service import (
+    BackupCoordinator,
+    cleanup_stale_staging_dirs,
+    reconcile_interrupted_jobs,
 )
 from hub.config.settings import Settings, get_settings
 from hub.db.engine import create_db_engine, ensure_wal_mode
@@ -162,8 +169,39 @@ def create_app(
         reconcile_stale_deployments(app.state.session_factory, agent_client)
 
         try:
+            cleanup_stale_staging_dirs(active_settings.backup_staging_dir)
+        except OSError:
+            logger.warning("Startup backup staging cleanup failed.")
+        try:
+            reconcile_interrupted_jobs(app.state.session_factory)
+        except Exception:
+            logger.warning("Startup backup/restore reconciliation failed.")
+
+        backup_coordinator = BackupCoordinator(
+            session_factory=app.state.session_factory,
+            settings=active_settings,
+            agent_client_provider=lambda: getattr(app.state, "agent_client", None),
+        )
+        app.state.backup_coordinator = backup_coordinator
+
+        backup_scheduler: BackupScheduler | None = None
+        if active_settings.backup_scheduler_enabled:
+            backup_scheduler = BackupScheduler(
+                session_factory=app.state.session_factory,
+                coordinator=backup_coordinator,
+                settings=active_settings,
+            )
+            backup_scheduler.start()
+        app.state.backup_scheduler = backup_scheduler
+
+        try:
             yield
         finally:
+            if backup_scheduler is not None:
+                backup_scheduler.stop(timeout=5.0)
+            app.state.backup_scheduler = None
+            backup_coordinator.shutdown(wait=True)
+            app.state.backup_coordinator = None
             executor.shutdown(wait=True, cancel_futures=False)
             app.state.lifecycle_executor = None
             if owned_engine is not None:
@@ -187,6 +225,7 @@ def create_app(
     api_v1_router.include_router(protected_auth_router)
     api_v1_router.include_router(apps_router)
     api_v1_router.include_router(audit_router)
+    api_v1_router.include_router(backups_router)
     api_v1_router.include_router(deployments_router)
     api_v1_router.include_router(observability_router)
     api_v1_router.include_router(overrides_router)

@@ -22,6 +22,8 @@ class AppLockOperation(StrEnum):
     ROLLBACK = "rollback"
     PURGE = "purge"
     ROUTE_SYNC = "route_sync"
+    BACKUP = "backup"
+    RESTORE = "restore"
 
 
 def _utcnow() -> datetime:
@@ -34,7 +36,7 @@ class AppOperationLock(Base):
     __tablename__ = "app_operation_locks"
     __table_args__ = (
         CheckConstraint(
-            "operation IN ('deploy', 'start', 'stop', 'restart', 'rollback', 'purge', 'route_sync')",
+            "operation IN ('deploy', 'start', 'stop', 'restart', 'rollback', 'purge', 'route_sync', 'backup', 'restore')",
             name="ck_app_operation_locks_operation",
         ),
         CheckConstraint(

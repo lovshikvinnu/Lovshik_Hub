@@ -27,14 +27,21 @@ from hub.agent.protocol import (
     AgentRequest,
     AgentResponse,
     AgentStreamFrame,
+    CheckBackupRepoParams,
     DeleteSecretParams,
     DeployStackParams,
+    GetBackupRepoStatusParams,
     GetTelemetryParams,
+    InitBackupRepoParams,
     InspectStackParams,
     ListSecretKeysParams,
     ProtocolError,
+    PruneBackupsParams,
     PurgeStackParams,
     ReadLogsParams,
+    RestoreBackupParams,
+    RunBackupParams,
+    RunPreBackupHookParams,
     StopStackParams,
     StreamLogsParams,
     SyncCaddyRouteParams,
@@ -194,7 +201,7 @@ class AgentClient:
                     detail="Unable to connect to execution agent.",
                 ) from exc
 
-            io_timeout = min(request.timeout_seconds + 2.0, 610.0)
+            io_timeout = min(request.timeout_seconds + 2.0, 7210.0)
             sock.settimeout(io_timeout)
             try:
                 write_frame(sock, request, max_bytes=MAX_REQUEST_BYTES)
@@ -486,6 +493,131 @@ class AgentClient:
             ),
             handshake_timeout_s=handshake_timeout_s,
         )
+
+    def get_backup_repo_status(
+        self,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 15.0,
+    ) -> dict[str, Any]:
+        """Probe restic availability, password custody, repo init status, and free space."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id),
+            op=AgentOp.GET_BACKUP_REPO_STATUS.value,
+            timeout_seconds=timeout_seconds,
+            params=GetBackupRepoStatusParams().model_dump(mode="json"),
+        )
+        return self.call(req)
+
+    def init_backup_repo(
+        self,
+        params: InitBackupRepoParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 60.0,
+    ) -> dict[str, Any]:
+        """Initialize the configured local Restic repository idempotently."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id),
+            op=AgentOp.INIT_BACKUP_REPO.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json"),
+        )
+        return self.call(req)
+
+    def run_pre_backup_hook(
+        self,
+        params: RunPreBackupHookParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 180.0,
+    ) -> dict[str, Any]:
+        """Execute a validated Tier-1 pre-backup hook inside the target container."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
+            op=AgentOp.RUN_PRE_BACKUP_HOOK.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def run_backup(
+        self,
+        params: RunBackupParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 1800.0,
+    ) -> dict[str, Any]:
+        """Run a Layer 1 or Layer 2 backup into the configured local Restic repository."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
+            op=AgentOp.RUN_BACKUP.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def prune_backups(
+        self,
+        params: PruneBackupsParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 600.0,
+    ) -> dict[str, Any]:
+        """Run Restic forget/prune retention policy."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id),
+            op=AgentOp.PRUNE_BACKUPS.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json"),
+        )
+        return self.call(req)
+
+    def check_backup_repo(
+        self,
+        params: CheckBackupRepoParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 600.0,
+    ) -> dict[str, Any]:
+        """Run Restic repository integrity check."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id),
+            op=AgentOp.CHECK_BACKUP_REPO.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json"),
+        )
+        return self.call(req)
+
+    def restore_backup(
+        self,
+        params: RestoreBackupParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 1800.0,
+    ) -> dict[str, Any]:
+        """Run a Layer 1/2 restore in drill, stage, or live mode."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
+            op=AgentOp.RESTORE_BACKUP.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
 
 
 AgentRemoteError = AgentClientError

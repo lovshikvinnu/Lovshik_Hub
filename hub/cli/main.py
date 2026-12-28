@@ -12,6 +12,10 @@ from hub.cli.admin import (
     run_admin_bootstrap,
     run_admin_rotate_password,
 )
+from hub.cli.backup import (
+    run_backup_init,
+    run_backup_restore_control_plane,
+)
 from hub.config.settings import Settings
 
 
@@ -49,6 +53,44 @@ def build_parser() -> argparse.ArgumentParser:
         help="Username of the existing active administrator account.",
     )
 
+    backup_parser = subparsers.add_parser(
+        "backup",
+        help="Restic repository initialization and offline Layer 1 control-plane restore.",
+    )
+    backup_subparsers = backup_parser.add_subparsers(dest="backup_command", required=True)
+
+    bkp_init_parser = backup_subparsers.add_parser(
+        "init",
+        help="Initialize the local Restic repository via hub-agent.",
+    )
+    bkp_init_parser.add_argument(
+        "--confirm-init",
+        action="store_true",
+        default=False,
+        help="Explicitly confirm initializing the Restic repository.",
+    )
+
+    bkp_restore_parser = backup_subparsers.add_parser(
+        "restore-control-plane",
+        help="Offline Layer 1 control-plane cutover from a staged backup directory.",
+    )
+    bkp_restore_parser.add_argument(
+        "--stage-id",
+        required=True,
+        help="Staged restore directory name (stage-<restore_job_id>).",
+    )
+    bkp_restore_parser.add_argument(
+        "--confirm",
+        required=True,
+        help="Must equal 'hub-control-plane' to proceed.",
+    )
+    bkp_restore_parser.add_argument(
+        "--i-stopped-hub-api",
+        action="store_true",
+        default=False,
+        help="Confirm hub-api is stopped prior to offline SQLite cutover.",
+    )
+
     return parser
 
 
@@ -78,6 +120,24 @@ def main(
             args.username,
             settings=settings,
             prompt_fn=prompt_fn,
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    if args.command == "backup" and args.backup_command == "init":
+        return run_backup_init(
+            confirm_init=bool(args.confirm_init),
+            settings=settings,
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    if args.command == "backup" and args.backup_command == "restore-control-plane":
+        return run_backup_restore_control_plane(
+            stage_id=args.stage_id,
+            confirm=args.confirm,
+            stopped_hub_api=bool(args.i_stopped_hub_api),
+            settings=settings,
             stdout=stdout,
             stderr=stderr,
         )

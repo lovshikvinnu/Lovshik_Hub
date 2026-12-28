@@ -1,5 +1,6 @@
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Cpu, HardDrive, MemoryStick, RefreshCw, Server, ServerOff } from "lucide-react";
+import { AlertTriangle, Archive, Cpu, HardDrive, MemoryStick, RefreshCw, Server, ServerOff } from "lucide-react";
 import { observabilityApi } from "../api/endpoints";
 import { ProblemAlert } from "../components/ProblemAlert";
 import { StateBadge } from "../components/StateBadge";
@@ -315,6 +316,76 @@ export function SystemStatusPage() {
               )}
             </div>
           </div>
+
+          {data.backups && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Archive className="h-4 w-4 text-sky-400" />
+                  <h2 className="text-sm font-semibold text-slate-100">Backups Summary</h2>
+                </div>
+                <div className="flex items-center gap-2">
+                  <StateBadge
+                    value={
+                      data.backups.failed_24h > 0
+                        ? "failed"
+                        : !data.backups.last_succeeded_at ||
+                            Date.now() - new Date(data.backups.last_succeeded_at).getTime() >
+                              48 * 60 * 60 * 1000
+                          ? "stale"
+                          : "healthy"
+                    }
+                  />
+                  <Link
+                    to="/backups"
+                    className="font-medium text-sky-300 hover:text-sky-200"
+                  >
+                    Manage backups →
+                  </Link>
+                </div>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-[11px]">
+                <div>
+                  <div className="text-slate-400">Last Succeeded</div>
+                  <div className="mt-0.5 font-mono text-slate-200">
+                    {data.backups.last_succeeded_at
+                      ? new Date(data.backups.last_succeeded_at).toLocaleString()
+                      : "Never"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Layer 1 / Layer 2</div>
+                  <div className="mt-0.5 font-mono text-slate-200">
+                    {data.backups.last_layer1_succeeded_at
+                      ? new Date(data.backups.last_layer1_succeeded_at).toLocaleDateString()
+                      : "—"}{" "}
+                    /{" "}
+                    {data.backups.last_layer2_succeeded_at
+                      ? new Date(data.backups.last_layer2_succeeded_at).toLocaleDateString()
+                      : "—"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Succeeded / Failed (24h)</div>
+                  <div className="mt-0.5 font-mono text-slate-200 tabular-nums">
+                    {data.backups.total_succeeded} /{" "}
+                    <span className={data.backups.failed_24h > 0 ? "text-rose-300" : ""}>
+                      {data.backups.failed_24h}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Last Verified / Scheduler</div>
+                  <div className="mt-0.5 font-mono text-slate-200">
+                    {data.backups.last_verified_at
+                      ? new Date(data.backups.last_verified_at).toLocaleDateString()
+                      : "Never"}{" "}
+                    • {data.backups.scheduler_enabled ? "enabled" : "disabled"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
             <h2 className="text-sm font-semibold text-slate-100">Active Warnings</h2>

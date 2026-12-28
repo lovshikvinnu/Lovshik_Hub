@@ -43,6 +43,7 @@ from hub.schemas.observability import (
     AppLogsResponse,
     AppMetricsResponse,
     AppTelemetrySummaryResponse,
+    BackupStatusSummaryResponse,
     CaddyStatusResponse,
     ContainerMetricResponse,
     ContainersSummaryResponse,
@@ -284,6 +285,24 @@ async def stream_app_logs(
     )
 
 
+def _load_backup_summary_sync(request: Request, settings: Settings) -> BackupStatusSummaryResponse:
+    """Read cached backup summary from SQLite strictly inside a worker thread."""
+    from hub.backups.service import get_cached_backup_summary
+
+    factory = resolve_session_factory(request)
+    if factory is None:
+        from hub.db.session import get_db
+
+        db_gen = get_db()
+    else:
+        db_gen = yield_db_session(factory)
+    db = next(db_gen)
+    try:
+        return get_cached_backup_summary(db, settings)
+    finally:
+        db_gen.close()
+
+
 @router.get("/system/status", response_model=SystemStatusResponse)
 async def get_system_status(
     request: Request,
@@ -295,6 +314,7 @@ async def get_system_status(
     settings = get_app_settings(request)
     agent_client = _resolve_agent_client(request, settings)
     req_id = get_request_id(request) or "sys_status"
+    backup_summary = await run_in_threadpool(_load_backup_summary_sync, request, settings)
     try:
         raw = await run_in_threadpool(
             lambda: agent_client.get_telemetry(
@@ -335,6 +355,7 @@ async def get_system_status(
                     message="Execution agent is currently unreachable.",
                 )
             ],
+            backups=backup_summary,
         )
 
     docker_raw = raw.get("docker") or {}
@@ -366,6 +387,7 @@ async def get_system_status(
         ),
         apps=[AppTelemetrySummaryResponse.model_validate(a) for a in (raw.get("apps") or [])],
         warnings=[TelemetryWarningResponse.model_validate(w) for w in warnings_raw],
+        backups=backup_summary,
     )
 
 

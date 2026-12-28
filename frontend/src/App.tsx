@@ -7,6 +7,7 @@ import { AppShell } from "./components/AppShell";
 import { AppDetailShellPage } from "./pages/AppDetailShellPage";
 import { AppsOverviewPage } from "./pages/AppsOverviewPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
+import { BackupsPage } from "./pages/BackupsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { RoutesPage } from "./pages/RoutesPage";
 import { SystemStatusPage } from "./pages/SystemStatusPage";
@@ -37,6 +38,7 @@ export function AppRoutes() {
         <Route path="/apps" element={<AppsOverviewPage />} />
         <Route path="/apps/:appId" element={<AppDetailShellPage />} />
         <Route path="/routes" element={<RoutesPage />} />
+        <Route path="/backups" element={<BackupsPage />} />
         <Route path="/system" element={<SystemStatusPage />} />
         <Route path="/audit-logs" element={<AuditLogsPage />} />
       </Route>

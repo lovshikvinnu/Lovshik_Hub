@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from hub.agent.backup import BackupManager, LocalResticRepository
 from hub.agent.caddy import CaddyManager
 from hub.agent.compose import StackManager
 from hub.agent.docker_inspect import DockerInspector
@@ -81,6 +82,33 @@ def main() -> None:
         max_pids_limit=settings.max_pids_limit,
         allow_container_swap=settings.allow_container_swap,
     )
+    backup_manager = BackupManager(
+        backend=LocalResticRepository(settings.restic_repository),
+        password_file=settings.restic_password_file,
+        staging_dir=settings.backup_staging_dir,
+        restore_drill_dir=settings.backup_restore_drill_dir,
+        config_dir=repo_root / "config",
+        agent_runtime_dir=settings.agent_runtime_dir,
+        helper_image=settings.backup_helper_image,
+        hook_timeout_max_s=settings.backup_hook_timeout_max_s,
+        hook_output_max_bytes=settings.backup_hook_output_max_bytes,
+        cmd_timeout_s=settings.backup_cmd_timeout_s,
+        min_free_bytes=settings.backup_min_free_bytes,
+        forbidden_key_roots=(
+            repo_root,
+            repo_root / "config",
+            repo_root / "data",
+            settings.projects_root,
+            settings.agent_runtime_dir,
+            settings.sops_secrets_dir,
+            settings.restic_repository,
+            settings.backup_staging_dir,
+            settings.backup_restore_drill_dir,
+        ),
+        env=settings.env,
+        secret_provider=secret_provider,
+        log_redactor=log_redactor,
+    )
     server = AgentServer(
         config=config,
         inspector=inspector,
@@ -89,6 +117,7 @@ def main() -> None:
         secret_provider=secret_provider,
         log_collector=log_collector,
         telemetry_collector=telemetry_collector,
+        backup_manager=backup_manager,
     )
     install_signal_handlers(server)
     server.serve_forever()
