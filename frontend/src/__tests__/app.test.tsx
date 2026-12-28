@@ -1,0 +1,316 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { AppRoutes, createQueryClient } from "../App";
+import { AuthProvider } from "../auth/AuthContext";
+import { apiFetch, HubProblemError } from "../api/client";
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function problemResponse(
+  status: number,
+  code: string,
+  detail: string,
+  errors?: Array<{ field: string; issue: string }>,
+): Response {
+  return new Response(
+    JSON.stringify({
+      type: `urn:lovshik-hub:problem:${code.toLowerCase()}`,
+      title: code,
+      status,
+      detail,
+      instance: "/api/v1/test",
+      code,
+      errors: errors ?? null,
+    }),
+    {
+      status,
+      headers: { "Content-Type": "application/problem+json" },
+    },
+  );
+}
+
+const ME_PAYLOAD = {
+  user: {
+    id: "u-1",
+    username: "admin",
+    role: "admin",
+    is_active: true,
+    created_at: "2026-12-28T00:00:00Z",
+    updated_at: "2026-12-28T00:00:00Z",
+  },
+  session: {
+    id: "s-1",
+    created_at: "2026-12-28T00:00:00Z",
+    last_seen_at: "2026-12-28T00:00:00Z",
+    expires_at: "2026-12-28T12:00:00Z",
+  },
+  csrf_token: "csrf-from-me-1",
+};
+
+function renderApp(initialEntries: string[]) {
+  const qc = createQueryClient();
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={initialEntries}>
+        <AuthProvider>
+          <AppRoutes />
+        </AuthProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("Lovshik Hub frontend M3-T3", () => {
+  let fetchSpy: MockInstance<typeof fetch>;
+  let lsSetSpy: MockInstance<typeof Storage.prototype.setItem>;
+  let ssSetSpy: MockInstance<typeof window.sessionStorage.setItem>;
+
+  beforeEach(() => {
+    fetchSpy = vi.spyOn(window, "fetch");
+    lsSetSpy = vi.spyOn(Storage.prototype, "setItem");
+    ssSetSpy = vi.spyOn(window.sessionStorage, "setItem");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("redirects unauthenticated users to /login and handles login without web storage", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me" && (!init?.method || init.method === "GET")) {
+        if (fetchSpy.mock.calls.length === 1) {
+          return problemResponse(401, "AUTH_REQUIRED", "Authentication required.");
+        }
+        return jsonResponse(ME_PAYLOAD);
+      }
+      if (url === "/api/v1/auth/login" && init?.method === "POST") {
+        return jsonResponse({
+          user: ME_PAYLOAD.user,
+          csrf_token: "csrf-login",
+          expires_at: ME_PAYLOAD.session.expires_at,
+        });
+      }
+      if (url.startsWith("/api/v1/apps?")) {
+        return jsonResponse({
+          items: [],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/apps"]);
+
+    expect(await screen.findByText("Administrator sign-in")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Username"), "admin");
+    await user.type(screen.getByLabelText("Password"), "secret-pass");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText("No applications registered")).toBeInTheDocument();
+    expect(lsSetSpy).not.toHaveBeenCalled();
+    expect(ssSetSpy).not.toHaveBeenCalled();
+  });
+
+  it("recovers CSRF token from /auth/me, sends it on mutations, and refreshes without replay on 403", async () => {
+    let postAttempts = 0;
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") {
+        return jsonResponse({
+          ...ME_PAYLOAD,
+          csrf_token: postAttempts > 0 ? "csrf-refreshed-2" : "csrf-from-me-1",
+        });
+      }
+      if (url.startsWith("/api/v1/apps?")) {
+        return jsonResponse({
+          items: [],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      if (url === "/api/v1/routes/sync" && init?.method === "POST") {
+        postAttempts += 1;
+        const headers = new Headers(init.headers);
+        expect(headers.get("X-CSRF-Token")).toBe("csrf-from-me-1");
+        return problemResponse(403, "CSRF_VALIDATION_FAILED", "CSRF mismatch.");
+      }
+      return jsonResponse({});
+    });
+
+    renderApp(["/apps"]);
+    expect(await screen.findByText("No applications registered")).toBeInTheDocument();
+
+    await act(async () => {
+      await expect(apiFetch("/api/v1/routes/sync", { method: "POST" })).rejects.toMatchObject({
+        name: "HubProblemError",
+        status: 403,
+        code: "CSRF_VALIDATION_FAILED",
+        detail: "Your security token was refreshed. Please retry your action.",
+      });
+    });
+    // Must NEVER silently replay the mutated POST request.
+    expect(postAttempts).toBe(1);
+    expect(lsSetSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders RegisterAppDrawer validation errors cleanly", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url.startsWith("/api/v1/apps?")) {
+        return jsonResponse({
+          items: [
+            {
+              app_id: "akira",
+              name: "Akira",
+              description: "Primary app",
+              source_type: "git",
+              manifest_version: "1.0",
+              subdomain: "akira",
+              routing_enabled: true,
+              desired_state: "running",
+              actual_state: "running_healthy",
+              created_at: "2026-12-28T00:00:00Z",
+              updated_at: "2026-12-28T00:00:00Z",
+            },
+          ],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      if (url === "/api/v1/apps" && init?.method === "POST") {
+        const headers = new Headers(init.headers);
+        expect(headers.get("X-CSRF-Token")).toBe("csrf-from-me-1");
+        return problemResponse(422, "MANIFEST_VALIDATION_FAILED", "Manifest rejected.", [
+          { field: "manifest_yaml", issue: "Missing entrypoint_service." },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/apps"]);
+    expect(await screen.findByText("Akira")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Register App" }));
+    await user.type(screen.getByLabelText("hub-app.yaml"), "bad: yaml");
+    await user.type(screen.getByLabelText("compose.yaml"), "services: {{}}");
+    await user.click(screen.getByRole("button", { name: "Register app" }));
+
+    expect(await screen.findByText("Manifest rejected.")).toBeInTheDocument();
+    expect(screen.getByText(/Missing entrypoint_service/)).toBeInTheDocument();
+  });
+
+  it("renders RoutesPage reconcile action and AuditLogsPage filter + expandable details", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url.startsWith("/api/v1/routes?")) {
+        return jsonResponse({
+          items: [
+            {
+              id: "r-1",
+              app_row_id: "ar-1",
+              app_id: "akira",
+              subdomain: "akira",
+              hostname: "akira.localhost",
+              upstream_service: "web",
+              upstream_host: "hub-akira",
+              internal_port: 8000,
+              enabled: true,
+              tls_mode: "internal",
+              sync_status: "synced",
+              snippet_sha256: null,
+              last_synced_at: "2026-12-28T01:00:00Z",
+              last_error: null,
+              created_at: "2026-12-28T00:00:00Z",
+              updated_at: "2026-12-28T01:00:00Z",
+            },
+          ],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      if (url === "/api/v1/routes/sync" && init?.method === "POST") {
+        return jsonResponse({ synced_count: 1, error_count: 0, results: [] });
+      }
+      if (url.startsWith("/api/v1/audit-logs?")) {
+        return jsonResponse({
+          items: [
+            {
+              id: "evt-1",
+              created_at: "2026-12-28T02:00:00Z",
+              request_id: "req-1",
+              actor_id: "u-1",
+              actor_type: "admin",
+              source_ip: "127.0.0.1",
+              action: "app.deploy.succeeded",
+              target_type: "app",
+              target_id: "akira",
+              outcome: "success",
+              details: { deployment_id: "dep-99" },
+            },
+          ],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    const { unmount } = renderApp(["/routes"]);
+    expect(await screen.findByText("akira.localhost")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Reconcile Routes" }));
+    expect(await screen.findByText(/1 synced, 0 errors/)).toBeInTheDocument();
+    unmount();
+
+    renderApp(["/audit-logs"]);
+    expect(await screen.findByText("app.deploy.succeeded")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(await screen.findByText(/"deployment_id": "dep-99"/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Filter action"), "app.deploy.succeeded");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some((call) =>
+          String(call[0]).includes("action=app.deploy.succeeded"),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("redirects to /login when an authenticated API call returns 401", async () => {
+    let authed = true;
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") {
+        return authed
+          ? jsonResponse(ME_PAYLOAD)
+          : problemResponse(401, "AUTH_REQUIRED", "Session expired.");
+      }
+      if (url.startsWith("/api/v1/apps?")) {
+        authed = false;
+        return problemResponse(401, "AUTH_REQUIRED", "Session expired.");
+      }
+      return jsonResponse({});
+    });
+
+    renderApp(["/apps"]);
+    expect(await screen.findByText("Administrator sign-in")).toBeInTheDocument();
+  });
+
+  it("parses RFC 9457 error envelope into HubProblemError", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      problemResponse(409, "DUPLICATE_APP_ID", "Slug already registered."),
+    );
+    await expect(apiFetch("/api/v1/apps")).rejects.toBeInstanceOf(HubProblemError);
+  });
+});
