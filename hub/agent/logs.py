@@ -38,6 +38,7 @@ from hub.agent.log_redactor import (
     DEFAULT_PRE_REDACT_MAX_BYTES,
     LineLogRedactor,
     RedactionState,
+    truncate_utf8_bytes,
 )
 from hub.agent.protocol import (
     MAX_STREAM_FRAME_BYTES,
@@ -53,6 +54,8 @@ MAX_CONTAINERS_PER_STREAM = 16
 MAX_READ_LOGS_BYTES = 2_097_152  # 2 MiB JSON budget for historical read_logs
 STREAM_QUEUE_MAXSIZE = 256
 DEDUP_RING_MAXLEN = 512
+_MAX_LINE_BUFFER_BYTES = DEFAULT_PRE_REDACT_MAX_BYTES * 2  # 36,864 bytes no-newline cap
+_STREAM_FRAME_SAFETY_MARGIN = 512
 
 _RFC3339_PREFIX_RE = re.compile(
     r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?(Z|\+00:00) (.*)$",
@@ -220,6 +223,50 @@ def _parse_since_arg(since_str: str | None) -> datetime | None:
         return None
 
 
+def _bound_log_frame(
+    *,
+    event_id: str,
+    timestamp: str,
+    container_id: str,
+    service: str,
+    stream_name: str,
+    message: str,
+    truncated: bool,
+) -> AgentStreamFrame:
+    """Ensure serialized JSON frame stays strictly ``<= MAX_STREAM_FRAME_BYTES``."""
+    target_max = MAX_STREAM_FRAME_BYTES - _STREAM_FRAME_SAFETY_MARGIN
+    cur_msg = message
+    cur_trunc = truncated
+    while True:
+        frame = AgentStreamFrame(
+            type="log",
+            event_id=event_id,
+            data={
+                "timestamp": timestamp,
+                "container_id": container_id,
+                "service": service,
+                "stream": stream_name,
+                "message": cur_msg,
+                "truncated": cur_trunc,
+            },
+        )
+        encoded_len = len(
+            json.dumps(
+                frame.model_dump(mode="json"),
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        )
+        if encoded_len <= target_max or not cur_msg:
+            return frame
+        # Trim aggressively on JSON-escaped expansion (e.g. quotes/backslashes/unicode).
+        cur_bytes = len(cur_msg.encode("utf-8"))
+        excess = encoded_len - target_max
+        new_cap = max(0, cur_bytes - max(excess, cur_bytes // 4, 1))
+        cur_msg, _ = truncate_utf8_bytes(cur_msg, new_cap)
+        cur_trunc = True
+
+
 def _iter_demuxed_lines(
     raw_output: Any,
     *,
@@ -239,6 +286,10 @@ def _iter_demuxed_lines(
         while True:
             nl_idx = buf.find(b"\n")
             if nl_idx == -1:
+                # Cap no-newline accumulation so memory stays strictly bounded.
+                while len(buf) >= _MAX_LINE_BUFFER_BYTES:
+                    emitted.append((stream_name, bytes(buf[:_MAX_LINE_BUFFER_BYTES])))
+                    del buf[:_MAX_LINE_BUFFER_BYTES]
                 break
             line = bytes(buf[:nl_idx])
             del buf[: nl_idx + 1]
@@ -501,6 +552,11 @@ class LogCollector:
             effective_since_dt = _parse_since_arg(last_ts_iso)
             effective_tail = 0
         else:
+            if params.last_event_id:
+                logger.warning(
+                    "Ignoring malformed Last-Event-ID for app_id=%s.",
+                    params.app_id,
+                )
             last_epoch_ns = None
             effective_since_dt = _parse_since_arg(params.since)
             effective_tail = params.tail
@@ -511,6 +567,9 @@ class LogCollector:
         streams_lock = threading.Lock()
         threads: list[threading.Thread] = []
         item_queue: queue.Queue[_StreamItem] = queue.Queue(maxsize=STREAM_QUEUE_MAXSIZE)
+        # Separate unbounded control channel (capped by MAX_CONTAINERS_PER_STREAM readers)
+        # so 'done' signals can never block a reader thread or be dropped on overflow.
+        done_queue: queue.Queue[_StreamItem] = queue.Queue()
         dropped_counter = [0]
         dropped_lock = threading.Lock()
         dedup_ring = _BoundedDedupRing()
@@ -600,16 +659,27 @@ class LogCollector:
                     )
             finally:
                 _close_docker_stream(stream_obj)
-                item_queue.put(_StreamItem(kind="done", cid12=cid12, service=service))
+                if not cancel_event.is_set():
+                    done_queue.put_nowait(_StreamItem(kind="done", cid12=cid12, service=service))
 
         end_reason = "container_stopped"
         try:
-            client = self._client_factory()
-            containers = self._list_managed_containers(
-                client,
-                app_id=params.app_id,
-                service=params.service,
-            )
+            # Fix #2: translate pre-handshake OSError / Docker SDK errors to DockerUnavailableError.
+            try:
+                client = self._client_factory()
+                containers = self._list_managed_containers(
+                    client,
+                    app_id=params.app_id,
+                    service=params.service,
+                )
+            except DockerUnavailableError:
+                raise
+            except Exception as exc:
+                if isinstance(exc, OSError) or _is_docker_sdk_error(exc):
+                    raise DockerUnavailableError(
+                        "Unable to query Docker daemon for log stream."
+                    ) from exc
+                raise
             metas = [_container_meta(c) for c in containers]
             services = sorted({m[2] for m in metas if m[2]})
 
@@ -682,6 +752,16 @@ class LogCollector:
                 try:
                     item = item_queue.get(timeout=wait_s)
                 except queue.Empty:
+                    # Drain non-blocking done signals only after data queue is empty so no logs are lost.
+                    while True:
+                        try:
+                            done_queue.get_nowait()
+                            remaining -= 1
+                        except queue.Empty:
+                            break
+                    if remaining <= 0:
+                        end_reason = "container_stopped"
+                        break
                     now = self._clock()
                     if (now - last_emit_at) >= self._heartbeat_s:
                         emitter(
@@ -691,13 +771,6 @@ class LogCollector:
                             )
                         )
                         last_emit_at = now
-                    continue
-
-                if item.kind == "done":
-                    remaining -= 1
-                    if remaining <= 0:
-                        end_reason = "container_stopped"
-                        break
                     continue
 
                 if item.kind == "error":
@@ -715,28 +788,29 @@ class LogCollector:
                     last_emit_at = self._clock()
                     continue
 
-                # Boundary dedup on Last-Event-ID reconnect.
+                # Narrow boundary dedup on Last-Event-ID reconnect: only deduplicate exact timestamp.
                 if last_epoch_ns is not None:
                     if item.epoch_ns < last_epoch_ns:
                         continue
-                    if dedup_ring.seen_or_add(item.ts_iso, item.cid12, item.message):
+                    if item.epoch_ns == last_epoch_ns and dedup_ring.seen_or_add(
+                        item.ts_iso,
+                        item.cid12,
+                        item.message,
+                    ):
                         continue
 
                 next_seq = seq_by_container.get(item.cid12, 0) + 1
                 seq_by_container[item.cid12] = next_seq
                 event_id = f"{item.ts_iso}|{item.cid12}|{next_seq}"
                 emitter(
-                    AgentStreamFrame(
-                        type="log",
+                    _bound_log_frame(
                         event_id=event_id,
-                        data={
-                            "timestamp": item.ts_iso,
-                            "container_id": item.cid12,
-                            "service": item.service,
-                            "stream": item.stream_name,
-                            "message": item.message,
-                            "truncated": item.truncated,
-                        },
+                        timestamp=item.ts_iso,
+                        container_id=item.cid12,
+                        service=item.service,
+                        stream_name=item.stream_name,
+                        message=item.message,
+                        truncated=item.truncated,
                     )
                 )
                 now = self._clock()

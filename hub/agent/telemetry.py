@@ -507,9 +507,11 @@ class TelemetryCollector:
                 container_records.append((app_id, rec, container))
 
             # Collect stats ONLY for running containers via bounded executor with 3s timeout.
+            # Shutdown with wait=False so a hung stats() call cannot block past _STATS_TIMEOUT_S.
             stats_by_cid: dict[str, dict[str, Any]] = {}
             if params.include_apps and running_containers:
-                with ThreadPoolExecutor(max_workers=_STATS_WORKERS, thread_name_prefix="telemetry-stats") as pool:
+                pool = ThreadPoolExecutor(max_workers=_STATS_WORKERS, thread_name_prefix="telemetry-stats")
+                try:
                     futures = {
                         cid12: pool.submit(_call_container_stats, container)
                         for cid12, container in running_containers
@@ -519,6 +521,8 @@ class TelemetryCollector:
                             stats_by_cid[cid12] = fut.result(timeout=_STATS_TIMEOUT_S)
                         except (FutureTimeoutError, Exception):
                             stats_by_cid[cid12] = {}
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
 
             for app_id, rec, _container in container_records:
                 cid12 = rec["id"]

@@ -5,20 +5,28 @@ Plane-separation rule: this module must NEVER import ``docker``.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 import os
 from pathlib import Path
 import socket
 import stat
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from hub.api.errors import HubAPIError
 
 from hub.agent.protocol import (
+    FRAME_HEADER_STRUCT,
     MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES,
+    MAX_STREAM_FRAME_BYTES,
     AgentCorrelation,
     AgentErrorCode,
     AgentOp,
     AgentRequest,
     AgentResponse,
+    AgentStreamFrame,
     DeleteSecretParams,
     DeployStackParams,
     GetTelemetryParams,
@@ -28,12 +36,14 @@ from hub.agent.protocol import (
     PurgeStackParams,
     ReadLogsParams,
     StopStackParams,
+    StreamLogsParams,
     SyncCaddyRouteParams,
     UpsertSecretsParams,
+    encode_frame,
+    parse_strict_json_object,
     read_frame,
     write_frame,
 )
-from hub.api.errors import ErrorCode, HubAPIError
 from hub.config.settings import Settings
 
 
@@ -116,6 +126,8 @@ def _validate_socket_path_before_connect(socket_path: Path) -> None:
 
 def map_agent_error_to_hub_api_error(exc: AgentClientError) -> HubAPIError:
     """Translate an ``AgentClientError`` into a control-plane RFC 9457 ``HubAPIError``."""
+    from hub.api.errors import ErrorCode, HubAPIError
+
     if isinstance(exc, AgentUnavailableError) or exc.code in (
         AgentErrorCode.DOCKER_UNAVAILABLE,
         AgentErrorCode.CADDY_UNREACHABLE,
@@ -453,3 +465,214 @@ class AgentClient:
             params=payload.model_dump(mode="json", exclude_none=True),
         )
         return self.call(req)
+
+    async def open_log_stream(
+        self,
+        params: StreamLogsParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        connect_timeout_s: float | None = None,
+        handshake_timeout_s: float = 5.0,
+    ) -> AsyncLogStream:
+        """Open a live async Unix-socket log stream against the execution agent."""
+        return await open_log_stream(
+            self._socket_path,
+            params,
+            request_id=request_id,
+            actor_id=actor_id,
+            connect_timeout_s=(
+                self._connect_timeout_s if connect_timeout_s is None else connect_timeout_s
+            ),
+            handshake_timeout_s=handshake_timeout_s,
+        )
+
+
+AgentRemoteError = AgentClientError
+AgentTimeoutError = TimeoutError
+
+
+async def _async_read_raw_frame(
+    reader: asyncio.StreamReader,
+    *,
+    max_bytes: int,
+) -> dict[str, Any]:
+    try:
+        header = await reader.readexactly(FRAME_HEADER_STRUCT.size)
+        (length,) = FRAME_HEADER_STRUCT.unpack(header)
+        if length == 0 or length > max_bytes:
+            raise ProtocolError(
+                f"Invalid IPC frame length {length}; expected 1..{max_bytes} bytes."
+            )
+        body = await reader.readexactly(length)
+    except asyncio.IncompleteReadError as exc:
+        raise ProtocolError("Unexpected EOF while reading IPC frame.") from exc
+    return parse_strict_json_object(body)
+
+
+class AsyncLogStream:
+    """Async iterator/context manager over a framed ``stream_logs`` Unix-socket session."""
+
+    def __init__(
+        self,
+        *,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        handshake: dict[str, Any],
+    ) -> None:
+        self._reader = reader
+        self._writer = writer
+        self.handshake = handshake
+        self._closed = False
+
+    async def __aenter__(self) -> AsyncLogStream:
+        return self
+
+    async def __aexit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+        await self.aclose()
+
+    async def iter_frames(self) -> AsyncIterator[AgentStreamFrame]:
+        """Yield validated ``AgentStreamFrame`` items until ``end`` or socket close."""
+        try:
+            while not self._closed:
+                raw = await _async_read_raw_frame(
+                    self._reader,
+                    max_bytes=MAX_STREAM_FRAME_BYTES,
+                )
+                try:
+                    frame = AgentStreamFrame.model_validate(raw)
+                except Exception as exc:
+                    raise ProtocolError("Invalid stream frame payload.") from exc
+                yield frame
+                if frame.type == "end":
+                    break
+        except asyncio.CancelledError:
+            raise
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        """Idempotently close the underlying Unix-socket stream writer."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._writer.close()
+            await self._writer.wait_closed()
+        except Exception:
+            pass
+
+
+async def open_log_stream(
+    socket_path: Path,
+    params: StreamLogsParams,
+    *,
+    request_id: str,
+    actor_id: str | None = None,
+    connect_timeout_s: float = 2.0,
+    handshake_timeout_s: float = 5.0,
+) -> AsyncLogStream:
+    """Validate socket path, connect asynchronously, complete handshake, and return stream."""
+    path_obj = Path(socket_path)
+    _validate_socket_path_before_connect(path_obj)
+
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_unix_connection(str(path_obj)),
+            timeout=connect_timeout_s,
+        )
+    except (OSError, TimeoutError) as exc:
+        raise AgentUnavailableError(
+            code=AgentErrorCode.INTERNAL_ERROR,
+            phase="preflight",
+            retryable=True,
+            detail="Unable to connect to execution agent.",
+        ) from exc
+
+    req = AgentRequest(
+        request_id=request_id,
+        correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
+        op=AgentOp.STREAM_LOGS.value,
+        timeout_seconds=max(10.0, handshake_timeout_s),
+        params=params.model_dump(mode="json", exclude_none=True),
+    )
+    try:
+        encoded = encode_frame(req, max_bytes=MAX_REQUEST_BYTES)
+        writer.write(encoded)
+        await asyncio.wait_for(writer.drain(), timeout=handshake_timeout_s)
+        raw_resp = await asyncio.wait_for(
+            _async_read_raw_frame(reader, max_bytes=MAX_RESPONSE_BYTES),
+            timeout=handshake_timeout_s,
+        )
+    except (ProtocolError, OSError, TimeoutError) as exc:
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            pass
+        raise AgentUnavailableError(
+            code=AgentErrorCode.INTERNAL_ERROR,
+            phase="agent_error",
+            retryable=True,
+            detail="Execution agent stream handshake failed.",
+        ) from exc
+
+    try:
+        response = AgentResponse.model_validate(raw_resp)
+    except Exception as exc:
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            pass
+        raise AgentUnavailableError(
+            code=AgentErrorCode.INTERNAL_ERROR,
+            phase="agent_error",
+            retryable=True,
+            detail="Execution agent returned an invalid handshake envelope.",
+        ) from exc
+
+    if response.request_id != request_id:
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            pass
+        raise AgentUnavailableError(
+            code=AgentErrorCode.INTERNAL_ERROR,
+            phase="agent_error",
+            retryable=True,
+            detail="Execution agent handshake request_id mismatch.",
+        )
+
+    if not response.ok:
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            pass
+        assert response.error is not None
+        err = response.error
+        err_cls = (
+            AgentUnavailableError
+            if err.code
+            in (
+                AgentErrorCode.DOCKER_UNAVAILABLE,
+                AgentErrorCode.CADDY_UNREACHABLE,
+                AgentErrorCode.SOPS_UNAVAILABLE,
+            )
+            else AgentRemoteError
+        )
+        raise err_cls(
+            code=err.code,
+            detail=err.message,
+            phase=err.phase,
+            retryable=err.retryable,
+            details=err.details,
+        )
+
+    return AsyncLogStream(
+        reader=reader,
+        writer=writer,
+        handshake={} if response.result is None else response.result,
+    )

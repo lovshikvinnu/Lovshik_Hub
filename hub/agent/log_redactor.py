@@ -25,6 +25,8 @@ DEFAULT_TEXT_MAX_BYTES = 65_536
 _ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _ANSI_SINGLE_RE = re.compile(r"\x1b[@-Z\\-_]")
+# Non-printable C0/DEL control characters (preserving \t and \n).
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # PEM private key block markers (supports multi-line streaming and escaped '\n' single-line blocks).
 _PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
@@ -81,13 +83,14 @@ class RedactionState:
 
 
 def strip_unsafe_chars(text: str) -> str:
-    """Strip NUL bytes, inline carriage returns, and ANSI terminal escape sequences."""
+    """Strip NUL/C0/DEL control chars (preserving tab/newline), CR, and ANSI escapes."""
     if not text:
         return ""
     cleaned = _ANSI_OSC_RE.sub("", text)
     cleaned = _ANSI_CSI_RE.sub("", cleaned)
     cleaned = _ANSI_SINGLE_RE.sub("", cleaned)
-    return cleaned.replace("\x00", "").replace("\r", "")
+    cleaned = cleaned.replace("\r", "")
+    return _CTRL_CHARS_RE.sub("", cleaned)
 
 
 def _truncate_utf8_prefix(text: str, max_bytes: int) -> tuple[str, bool]:
