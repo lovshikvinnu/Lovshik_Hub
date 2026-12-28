@@ -65,6 +65,17 @@ def test_fresh_upgrade_schema_triggers_no_wal_and_alembic_check(tmp_path: Path) 
             "trg_deployments_prevent_status_regression",
             "trg_deployments_prevent_delete",
         }
+        override_triggers = {
+            row[0]
+            for row in raw.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='app_config_overrides'"
+            ).fetchall()
+        }
+        assert override_triggers == {
+            "trg_app_overrides_prevent_mutation",
+            "trg_app_overrides_prevent_resupersede",
+            "trg_app_overrides_prevent_delete",
+        }
     finally:
         raw.close()
 
@@ -80,6 +91,7 @@ def test_fresh_upgrade_schema_triggers_no_wal_and_alembic_check(tmp_path: Path) 
             "routes",
             "app_port_approvals",
             "app_operation_locks",
+            "app_config_overrides",
             "alembic_version",
         } <= set(insp.get_table_names())
         assert ensure_wal_mode(engine) == "wal"
@@ -128,10 +140,14 @@ def test_offline_sql_generation_emits_schema_and_triggers(
     assert "CREATE TABLE routes" in sql_text
     assert "CREATE TABLE app_port_approvals" in sql_text
     assert "CREATE TABLE app_operation_locks" in sql_text
+    assert "CREATE TABLE app_config_overrides" in sql_text
     assert "CREATE TRIGGER trg_deployments_prevent_update_terminal" in sql_text
     assert "CREATE TRIGGER trg_deployments_prevent_origin_mutation" in sql_text
     assert "CREATE TRIGGER trg_deployments_prevent_status_regression" in sql_text
     assert "CREATE TRIGGER trg_deployments_prevent_delete" in sql_text
+    assert "CREATE TRIGGER trg_app_overrides_prevent_mutation" in sql_text
+    assert "CREATE TRIGGER trg_app_overrides_prevent_resupersede" in sql_text
+    assert "CREATE TRIGGER trg_app_overrides_prevent_delete" in sql_text
     assert not db_file.exists()
 
 

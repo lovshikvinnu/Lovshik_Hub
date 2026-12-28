@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import secrets
@@ -10,6 +11,16 @@ import secrets
 def generate_opaque_token() -> str:
     """Generate a cryptographically random 256-bit URL-safe opaque token."""
     return secrets.token_urlsafe(32)
+
+
+def derive_csrf_token(raw_session_token: str, session_id: str) -> str:
+    """Derive a deterministic per-session CSRF token from the session cookie and ID."""
+    digest = hmac.new(
+        raw_session_token.encode("utf-8"),
+        f"lovshik-hub-csrf-v1:{session_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
 def hash_token(raw_token: str) -> str:

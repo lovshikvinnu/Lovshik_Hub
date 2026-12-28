@@ -20,11 +20,17 @@ from hub.auth.service import (
     LoginSuccess,
     authenticate_login,
     bootstrap_admin,
+    recover_csrf_token_for_session,
     revoke_session_logout,
     rotate_admin_password,
     validate_session_and_csrf,
 )
-from hub.auth.tokens import constant_time_hash_equals, generate_opaque_token, hash_token
+from hub.auth.tokens import (
+    constant_time_hash_equals,
+    derive_csrf_token,
+    generate_opaque_token,
+    hash_token,
+)
 
 __all__ = [
     "AdminAlreadyExistsError",
@@ -38,9 +44,11 @@ __all__ = [
     "authenticate_login",
     "bootstrap_admin",
     "constant_time_hash_equals",
+    "derive_csrf_token",
     "generate_opaque_token",
     "hash_password",
     "hash_token",
+    "recover_csrf_token_for_session",
     "revoke_session_logout",
     "rotate_admin_password",
     "validate_password",

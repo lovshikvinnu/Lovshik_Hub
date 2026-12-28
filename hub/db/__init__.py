@@ -6,10 +6,12 @@ from hub.db.exceptions import (
     AuditImmutabilityError,
     DatabaseInitializationError,
     DeploymentImmutabilityError,
+    OverrideImmutabilityError,
 )
 from hub.db.guards import (
     register_audit_immutability_guards,
     register_deployment_immutability_guards,
+    register_override_immutability_guards,
 )
 from hub.db.session import (
     OrmSession,
@@ -28,6 +30,7 @@ __all__ = [
     "DatabaseInitializationError",
     "DeploymentImmutabilityError",
     "OrmSession",
+    "OverrideImmutabilityError",
     "UTCDateTime",
     "configure_session_factory",
     "create_db_engine",
@@ -37,6 +40,7 @@ __all__ = [
     "get_session_factory",
     "register_audit_immutability_guards",
     "register_deployment_immutability_guards",
+    "register_override_immutability_guards",
     "reset_session_factory",
     "resolve_sqlite_db_path",
     "yield_db_session",

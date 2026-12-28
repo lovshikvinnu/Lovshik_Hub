@@ -200,10 +200,11 @@ def test_session_validation_expirations_activity_and_invalidation(
 
     me_resp = client.get("/api/v1/auth/me")
     assert me_resp.status_code == 200
+    assert me_resp.headers.get("Cache-Control") == "no-store"
     me_body = me_resp.json()
     assert me_body["user"]["username"] == "admin"
     assert me_body["session"]["id"] == sess_id
-    assert "csrf_token" not in me_body
+    assert me_body["csrf_token"] == csrf_token
     assert "password_hash" not in json.dumps(me_body)
     assert "token_hash" not in json.dumps(me_body)
 

@@ -20,6 +20,8 @@ _STRICT_INT_RE = re.compile(r"^[+-]?[0-9]+$")
 _DOMAIN_SUFFIX_RE = re.compile(
     r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
 )
+_AGE_RECIPIENT_RE = re.compile(r"^age1[02-9ac-hj-np-z]+$")
+_SHELL_META_RE = re.compile(r"[;&|`$><\r\n\x00'\"\\]")
 
 
 def _parse_bool(raw: str, var_name: str) -> bool:
@@ -161,6 +163,27 @@ class Settings(BaseModel):
     lifecycle_max_workers: int = Field(default=4, ge=1, le=16)
     allow_wildcard_port_bind: bool = False
 
+    # M3 operator override ceilings, SOPS + age configuration, and UI serving flags.
+    # SOPS/age and UI paths are NOT required to exist on disk at Settings construction time.
+    max_memory_mb: int = Field(default=4096, ge=64, le=131072)
+    max_cpus: float = Field(default=4.0, ge=0.1, le=128.0)
+    sops_binary: str = "sops"
+    sops_age_key_file: Path | None = None
+    sops_age_recipients: tuple[str, ...] = ()
+    sops_secrets_dir: Path = Field(
+        default_factory=lambda: _normalize_path_abs(
+            _DEFAULT_REPO_ROOT / "config" / "secrets",
+            "HUB_SOPS_SECRETS_DIR",
+        )
+    )
+    serve_ui: bool = False
+    ui_dist_dir: Path = Field(
+        default_factory=lambda: _normalize_path_abs(
+            _DEFAULT_REPO_ROOT / "frontend" / "dist",
+            "HUB_UI_DIST_DIR",
+        )
+    )
+
     @model_validator(mode="before")
     @classmethod
     def _apply_env_dependent_defaults(cls, data: Any) -> Any:
@@ -253,6 +276,90 @@ class Settings(BaseModel):
     def _validate_lifecycle_max_workers(cls, value: Any) -> int:
         return _validate_strict_int(value, "HUB_LIFECYCLE_MAX_WORKERS")
 
+    @field_validator("max_memory_mb", mode="before")
+    @classmethod
+    def _validate_max_memory_mb(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_MAX_MEMORY_MB")
+
+    @field_validator("max_cpus", mode="before")
+    @classmethod
+    def _validate_max_cpus(cls, value: Any) -> float:
+        return _validate_strict_float(value, "HUB_MAX_CPUS")
+
+    @field_validator("sops_binary", mode="before")
+    @classmethod
+    def _validate_sops_binary(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("HUB_SOPS_BINARY must be a non-empty string.")
+        if not value or "\x00" in value:
+            raise ValueError("HUB_SOPS_BINARY must be a non-empty string without NUL bytes.")
+        if any(ch.isspace() for ch in value):
+            raise ValueError("HUB_SOPS_BINARY must not contain whitespace.")
+        if _SHELL_META_RE.search(value):
+            raise ValueError("HUB_SOPS_BINARY must not contain shell metacharacters.")
+        if "://" in value:
+            raise ValueError("HUB_SOPS_BINARY must not be a URL.")
+        return value
+
+    @field_validator("sops_age_key_file", mode="before")
+    @classmethod
+    def _validate_sops_age_key_file(cls, value: Any) -> Path | None:
+        if value is None:
+            return None
+        return _normalize_path_abs(value, "HUB_SOPS_AGE_KEY_FILE")
+
+    @field_validator("sops_age_recipients", mode="before")
+    @classmethod
+    def _validate_sops_age_recipients(cls, value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        if isinstance(value, str):
+            if "\x00" in value:
+                raise ValueError("HUB_SOPS_AGE_RECIPIENTS must not contain NUL bytes.")
+            raw_items = [item.strip() for item in value.split(",")] if value.strip() else []
+        elif isinstance(value, (list, tuple)):
+            raw_items = []
+            for item in value:
+                if not isinstance(item, str) or "\x00" in item:
+                    raise ValueError("HUB_SOPS_AGE_RECIPIENTS entries must be valid age recipient strings.")
+                raw_items.append(item.strip())
+        else:
+            raise ValueError("HUB_SOPS_AGE_RECIPIENTS must be a comma-separated string or sequence.")
+
+        seen: set[str] = set()
+        validated: list[str] = []
+        for entry in raw_items:
+            if not entry:
+                raise ValueError("HUB_SOPS_AGE_RECIPIENTS must not contain empty entries.")
+            if not _AGE_RECIPIENT_RE.fullmatch(entry) or len(entry) < 10:
+                raise ValueError(
+                    f"HUB_SOPS_AGE_RECIPIENTS contains an invalid age recipient: {entry!r}."
+                )
+            if entry in seen:
+                raise ValueError(f"HUB_SOPS_AGE_RECIPIENTS contains duplicate recipient: {entry!r}.")
+            seen.add(entry)
+            validated.append(entry)
+        return tuple(validated)
+
+    @field_validator("sops_secrets_dir", mode="before")
+    @classmethod
+    def _validate_sops_secrets_dir(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_SOPS_SECRETS_DIR")
+
+    @field_validator("serve_ui", mode="before")
+    @classmethod
+    def _validate_serve_ui(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return _parse_bool(value, "HUB_SERVE_UI")
+        raise ValueError("HUB_SERVE_UI must be a boolean ('true'/'false').")
+
+    @field_validator("ui_dist_dir", mode="before")
+    @classmethod
+    def _validate_ui_dist_dir(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_UI_DIST_DIR")
+
     @field_validator("ingress_domain_suffix", mode="before")
     @classmethod
     def _validate_ingress_domain_suffix(cls, value: Any) -> str:
@@ -339,6 +446,22 @@ class Settings(BaseModel):
                 source["HUB_ALLOW_WILDCARD_PORT_BIND"],
                 "HUB_ALLOW_WILDCARD_PORT_BIND",
             )
+        if "HUB_MAX_MEMORY_MB" in source:
+            kwargs["max_memory_mb"] = source["HUB_MAX_MEMORY_MB"]
+        if "HUB_MAX_CPUS" in source:
+            kwargs["max_cpus"] = source["HUB_MAX_CPUS"]
+        if "HUB_SOPS_BINARY" in source:
+            kwargs["sops_binary"] = source["HUB_SOPS_BINARY"]
+        if "HUB_SOPS_AGE_KEY_FILE" in source:
+            kwargs["sops_age_key_file"] = source["HUB_SOPS_AGE_KEY_FILE"]
+        if "HUB_SOPS_AGE_RECIPIENTS" in source:
+            kwargs["sops_age_recipients"] = source["HUB_SOPS_AGE_RECIPIENTS"]
+        if "HUB_SOPS_SECRETS_DIR" in source:
+            kwargs["sops_secrets_dir"] = source["HUB_SOPS_SECRETS_DIR"]
+        if "HUB_SERVE_UI" in source:
+            kwargs["serve_ui"] = _parse_bool(source["HUB_SERVE_UI"], "HUB_SERVE_UI")
+        if "HUB_UI_DIST_DIR" in source:
+            kwargs["ui_dist_dir"] = source["HUB_UI_DIST_DIR"]
 
         return cls(**kwargs)
 

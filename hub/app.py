@@ -20,6 +20,7 @@ from hub.api.routes import (
     audit_router,
     deployments_router,
     health_router,
+    overrides_router,
     ports_router,
     protected_auth_router,
     public_auth_router,
@@ -85,6 +86,7 @@ def create_app(
     api_v1_router.include_router(apps_router)
     api_v1_router.include_router(audit_router)
     api_v1_router.include_router(deployments_router)
+    api_v1_router.include_router(overrides_router)
     api_v1_router.include_router(ports_router)
     api_v1_router.include_router(routes_router)
 

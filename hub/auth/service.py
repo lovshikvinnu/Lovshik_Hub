@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
+import uuid
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
@@ -26,6 +27,7 @@ from hub.auth.password import (
 )
 from hub.auth.tokens import (
     constant_time_hash_equals,
+    derive_csrf_token,
     generate_opaque_token,
     hash_token,
 )
@@ -213,16 +215,16 @@ def authenticate_login(
         )
         raise HubAPIError(ErrorCode.AUTH_INVALID_CREDENTIALS, _INVALID_CREDENTIALS_DETAIL)
 
+    session_id = str(uuid.uuid4())
     raw_session_token = generate_opaque_token()
-    raw_csrf_token = generate_opaque_token()
-    while raw_csrf_token == raw_session_token:
-        raw_csrf_token = generate_opaque_token()
+    raw_csrf_token = derive_csrf_token(raw_session_token, session_id)
 
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=settings.session_absolute_hours)
     trimmed_ua = user_agent[:255] if isinstance(user_agent, str) and user_agent else None
 
     session_record = Session(
+        id=session_id,
         user_id=user.id,
         token_hash=hash_token(raw_session_token),
         csrf_token_hash=hash_token(raw_csrf_token),
@@ -322,6 +324,25 @@ def validate_session_and_csrf(
     db.commit()
 
     return user, session_record
+
+
+def recover_csrf_token_for_session(
+    *,
+    raw_session_token: str | None,
+    session_record: Session,
+) -> str:
+    """Re-derive and verify the session's CSRF token against its stored SHA-256 hash.
+
+    Fails closed with ``401 AUTH_REQUIRED`` if the cookie is absent or the derived
+    digest does not match ``session_record.csrf_token_hash`` (e.g., pre-M3 sessions).
+    """
+    if not isinstance(raw_session_token, str) or not raw_session_token.strip():
+        raise HubAPIError(ErrorCode.AUTH_REQUIRED, "Authentication required.")
+
+    derived = derive_csrf_token(raw_session_token, session_record.id)
+    if not constant_time_hash_equals(hash_token(derived), session_record.csrf_token_hash):
+        raise HubAPIError(ErrorCode.AUTH_REQUIRED, "Authentication required.")
+    return derived
 
 
 def revoke_session_logout(

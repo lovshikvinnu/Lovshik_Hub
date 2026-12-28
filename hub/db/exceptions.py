@@ -11,3 +11,7 @@ class AuditImmutabilityError(RuntimeError):
 
 class DeploymentImmutabilityError(RuntimeError):
     """Raised when an operation violates deployment provenance immutability or transitions."""
+
+
+class OverrideImmutabilityError(RuntimeError):
+    """Raised when an operation violates app_config_overrides immutability."""

@@ -57,6 +57,7 @@ class AuthMeResponse(BaseModel):
 
     user: AuthUserResponse
     session: AuthSessionMetadata
+    csrf_token: str
 
 
 class LogoutResponse(BaseModel):
