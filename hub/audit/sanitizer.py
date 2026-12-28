@@ -16,6 +16,8 @@ UNSUPPORTED_VALUE = "[UNSUPPORTED]"
 TRUNCATED_VALUE = "[TRUNCATED]"
 MAX_METADATA_DEPTH = 16
 
+_SAFE_BOOLEAN_METADATA_KEYS = frozenset({"remove_secrets", "removed_secrets_file"})
+
 # Exact normalized keys (lowercase, separators normalized to '_') that hold sensitive values.
 _SENSITIVE_EXACT_KEYS = frozenset(
     {
@@ -179,7 +181,10 @@ def _sanitize_value(
             for raw_key, raw_val in value.items():
                 if not isinstance(raw_key, str):
                     raise AuditValidationError("Audit metadata keys must be strings.")
-                if is_sensitive_key(raw_key):
+                if is_sensitive_key(raw_key) and not (
+                    _normalize_key(raw_key) in _SAFE_BOOLEAN_METADATA_KEYS
+                    and isinstance(raw_val, bool)
+                ):
                     sanitized_map[raw_key] = REDACTED_VALUE
                 else:
                     sanitized_map[raw_key] = _sanitize_value(
