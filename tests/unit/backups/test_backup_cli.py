@@ -132,3 +132,40 @@ def test_cli_restore_control_plane_guards_and_cutover(tmp_path: Path) -> None:
     assert (cfg_dir / "secrets" / "akira.enc.yaml").read_text(encoding="utf-8") == "sops: restored"
     assert keys_file.read_text(encoding="utf-8") == "AGE-SECRET-KEY-KEEP-ME"
     assert os.stat(live_db).st_size > 0
+
+    # Symlinked target config_dir rejected before touching live DB.
+    real_cfg2 = tmp_path / "real_cfg2"
+    real_cfg2.mkdir()
+    sym_cfg = tmp_path / "sym_cfg"
+    sym_cfg.symlink_to(real_cfg2)
+    before_sym = live_db.read_bytes()
+    assert (
+        run_backup_restore_control_plane(
+            stage_id="stage-good1",
+            confirm="hub-control-plane",
+            stopped_hub_api=True,
+            settings=settings,
+            config_dir=sym_cfg,
+            stderr=io.StringIO(),
+        )
+        == 1
+    )
+    assert live_db.read_bytes() == before_sym
+
+    # Fresh missing live_db.parent directory works cleanly (fresh-host DR).
+    fresh_db = tmp_path / "fresh_parent" / "hub.db"
+    fresh_settings = settings.model_copy(update={"database_url": f"sqlite:///{fresh_db}"})
+    fresh_cfg = tmp_path / "fresh_config"
+    out_f, err_f = io.StringIO(), io.StringIO()
+    rc_f = run_backup_restore_control_plane(
+        stage_id="stage-good1",
+        confirm="hub-control-plane",
+        stopped_hub_api=True,
+        settings=fresh_settings,
+        config_dir=fresh_cfg,
+        stdout=out_f,
+        stderr=err_f,
+    )
+    assert rc_f == 0, err_f.getvalue()
+    assert fresh_db.is_file()
+    assert json.loads(out_f.getvalue())["integrity_check"] == "ok"

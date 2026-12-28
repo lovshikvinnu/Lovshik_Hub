@@ -159,3 +159,124 @@ def test_scheduler_skips_startup_burst_and_attributes_system_actor(tmp_path: Pat
     finally:
         reset_session_factory()
         engine.dispose()
+
+
+def test_scheduler_full_backup_partial_hook_drift_marks_failed_and_skips_auto_prune(tmp_path: Path) -> None:
+    from hub.db.models.app import App
+    from hub.db.models.backup import Backup, BackupStatus
+
+    db_file = tmp_path / "hub.db"
+    db_url = f"sqlite:///{db_file}"
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", db_url)
+    command.upgrade(cfg, "head")
+
+    engine = create_db_engine(db_url)
+    ensure_wal_mode(engine)
+    sf = create_session_factory(engine)
+    try:
+        manifest_with_hook = """
+schema_version: "1.0"
+app:
+  id: akira
+  name: Akira
+  source:
+    type: git
+    repository_url: https://github.com/example/akira.git
+    default_ref: main
+runtime:
+  compose_file: compose.yaml
+  entrypoint_service: web
+  internal_port: 8000
+  resources:
+    memory_mb: 256
+    cpus: 0.5
+healthcheck:
+  path: /health
+  interval_seconds: 15
+  timeout_seconds: 5
+  retries: 3
+  start_period_seconds: 10
+storage:
+  - volume: akira_data
+    mount_path: /data
+    backup: true
+backup:
+  strategy: hook_plus_volume
+  pre_backup_hook:
+    service: web
+    command:
+      - redis-cli
+      - SAVE
+"""
+        with sf() as db:
+            admin = bootstrap_admin(db, username="admin", password="CorrectHorseBatteryStaple!2026")
+            app_row = App(
+                app_id="akira",
+                name="Akira",
+                source_type="git",
+                source_url="https://github.com/example/akira.git",
+                source_ref="main",
+                manifest_version="1.0",
+                manifest_yaml=manifest_with_hook,
+                compose_yaml="services:\n  web:\n    image: busybox:1.36\n",
+                desired_state="stopped",
+                actual_state="registered",
+            )
+            db.add(app_row)
+            sched = BackupSchedule(
+                name="full-nightly",
+                enabled=True,
+                layer="full",
+                schedule_kind="interval_hours",
+                interval_hours=24,
+                keep_last=3,
+                keep_daily=0,
+                keep_weekly=0,
+                keep_monthly=0,
+                auto_prune=True,
+                next_run_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+                created_by_user_id=admin.id,
+            )
+            db.add(sched)
+            db.commit()
+            sched_id = sched.id
+
+        settings = Settings(
+            env="development",
+            database_url=db_url,
+            projects_root=tmp_path / "projects",
+            cookie_secure=False,
+            backup_staging_dir=tmp_path / "staging",
+            backup_restore_drill_dir=tmp_path / "drills",
+            restic_repository=tmp_path / "repo",
+            restic_password_file=tmp_path / "pw",
+            backup_scheduler_enabled=True,
+        )
+        agent = _FakeAgent()
+        coord = BackupCoordinator(
+            session_factory=sf,
+            settings=settings,
+            agent_client_provider=lambda: agent,
+        )
+        scheduler = BackupScheduler(
+            session_factory=sf,
+            coordinator=coord,
+            settings=settings,
+        )
+        assert scheduler.run_due_once() == 1
+        time.sleep(0.25)
+        coord.shutdown(wait=True)
+
+        assert agent.prune_calls == 0
+        with sf() as db:
+            s_row = db.get(BackupSchedule, sched_id)
+            assert s_row is not None
+            assert s_row.last_status == BackupScheduleLastStatus.FAILED.value
+            rows = list(db.scalars(select(Backup).where(Backup.schedule_id == sched_id)).all())
+            by_layer = {r.layer: r for r in rows}
+            assert by_layer["layer1"].status == BackupStatus.SUCCEEDED.value
+            assert by_layer["layer2"].status == BackupStatus.FAILED.value
+    finally:
+        reset_session_factory()
+        engine.dispose()

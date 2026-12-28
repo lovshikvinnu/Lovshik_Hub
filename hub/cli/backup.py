@@ -97,6 +97,9 @@ def _copy_allowlisted_config_files(
     secrets_restored = 0
     stage_real = Path(os.path.realpath(str(stage_dir)))
 
+    if os.path.lexists(config_dir):
+        _check_no_symlink_components(config_dir)
+
     for root, dirs, files in os.walk(stage_dir, followlinks=False):
         root_path = Path(root)
         for d in list(dirs):
@@ -125,12 +128,17 @@ def _copy_allowlisted_config_files(
                 secrets_restored += 1
 
             if target_path is not None:
+                _check_no_symlink_components(target_path)
                 os.makedirs(target_path.parent, mode=dir_mode, exist_ok=True)
                 os.chmod(target_path.parent, dir_mode)
                 tmp_dst = target_path.parent / f".restore-{uuid.uuid4().hex[:8]}"
-                shutil.copy2(fp, tmp_dst)
-                os.chmod(tmp_dst, file_mode)
-                os.replace(tmp_dst, target_path)
+                try:
+                    shutil.copy2(fp, tmp_dst)
+                    os.chmod(tmp_dst, file_mode)
+                    os.replace(tmp_dst, target_path)
+                except Exception:
+                    tmp_dst.unlink(missing_ok=True)
+                    raise
 
     return caddy_restored, secrets_restored
 
@@ -223,8 +231,17 @@ def run_backup_restore_control_plane(
         if not _check_sqlite_integrity(staged_db):
             raise ValueError("Staged hub.db failed PRAGMA integrity_check.")
 
+        raw_db_url = active_settings.database_url
+        if raw_db_url.startswith("sqlite:///"):
+            raw_db_target = Path(raw_db_url.removeprefix("sqlite:///"))
+            if raw_db_target.is_absolute():
+                _check_no_symlink_components(raw_db_target)
+                os.makedirs(raw_db_target.parent, mode=dir_mode, exist_ok=True)
+                os.chmod(raw_db_target.parent, dir_mode)
         live_db = resolve_sqlite_db_path(active_settings.database_url)
         _check_no_symlink_components(live_db)
+        if os.path.lexists(target_config_dir):
+            _check_no_symlink_components(target_config_dir)
         _check_live_db_not_busy(live_db)
 
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -238,13 +255,17 @@ def run_backup_restore_control_plane(
 
         # Atomic replacement in same directory, clearing stale WAL/SHM sidecars.
         tmp_db = live_db.parent / f".{live_db.name}.restore-{uuid.uuid4().hex[:8]}"
-        shutil.copy2(staged_db, tmp_db)
-        os.chmod(tmp_db, file_mode)
-        for suffix in ("-wal", "-shm"):
-            side = Path(f"{live_db}{suffix}")
-            if os.path.lexists(side):
-                side.unlink()
-        os.replace(tmp_db, live_db)
+        try:
+            shutil.copy2(staged_db, tmp_db)
+            os.chmod(tmp_db, file_mode)
+            for suffix in ("-wal", "-shm"):
+                side = Path(f"{live_db}{suffix}")
+                if os.path.lexists(side):
+                    side.unlink()
+            os.replace(tmp_db, live_db)
+        except Exception:
+            tmp_db.unlink(missing_ok=True)
+            raise
 
         caddy_n, secrets_n = _copy_allowlisted_config_files(
             stage_dir,

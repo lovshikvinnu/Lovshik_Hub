@@ -668,6 +668,18 @@ def _resolve_hook_approval_or_deny(
     """Validate manifest backup spec and fail closed on missing/drifted hook approval."""
     spec, err = _parse_manifest_backup_spec(app_row, settings)
     if err is not None or spec is None:
+        record_failure_event(
+            session_factory=session_factory,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="backup.hook.denied",
+            target_type="app",
+            target_id=app_row.app_id,
+            outcome=AuditOutcome.DENIED,
+            request_id=request_id,
+            source_ip=source_ip,
+            details={"app_id": app_row.app_id, "reason": "hook_validation_failed"},
+        )
         return (
             AppBackupManifestSpec(backup_volumes=(), strategy=None, pre_backup_hook=None),
             None,
@@ -735,6 +747,12 @@ class BackupCoordinator:
         self._last_check_subset: str | None = None
         self._last_check_errors_found: bool | None = None
         self._last_check_summary: str | None = None
+        self._last_prune_at: datetime | None = None
+        self._last_prune_dry_run: bool | None = None
+        self._last_prune_ok: bool | None = None
+        self._last_prune_kept_count: int | None = None
+        self._last_prune_removed_count: int | None = None
+        self._last_prune_summary: str | None = None
 
     def shutdown(self, *, wait: bool = True) -> None:
         self._executor.shutdown(wait=wait, cancel_futures=False)
@@ -762,6 +780,12 @@ class BackupCoordinator:
                 "last_check_subset": self._last_check_subset,
                 "last_check_errors_found": self._last_check_errors_found,
                 "last_check_summary": self._last_check_summary,
+                "last_prune_at": self._last_prune_at,
+                "last_prune_dry_run": self._last_prune_dry_run,
+                "last_prune_ok": self._last_prune_ok,
+                "last_prune_kept_count": self._last_prune_kept_count,
+                "last_prune_removed_count": self._last_prune_removed_count,
+                "last_prune_summary": self._last_prune_summary,
             }
         try:
             probe = self._agent().get_backup_repo_status(
@@ -1279,6 +1303,7 @@ class BackupCoordinator:
         group_id = str(uuid.uuid4()) if layer == "full" else None
         created_rows: list[Backup] = []
         jobs: list[dict[str, Any]] = []
+        had_pre_failed = False
 
         if layer in ("layer1", "full"):
             l1_id = str(uuid.uuid4())
@@ -1355,6 +1380,7 @@ class BackupCoordinator:
                 )
                 db.add(f_row)
                 created_rows.append(f_row)
+                had_pre_failed = True
                 continue
 
             if not spec.backup_volumes:
@@ -1418,7 +1444,7 @@ class BackupCoordinator:
             db.refresh(row)
 
         def _run_batch() -> None:
-            all_ok = bool(jobs)
+            all_ok = bool(jobs) and not had_pre_failed
             last_id = created_rows[-1].id if created_rows else None
             for job in jobs:
                 if job["kind"] == "layer1":
@@ -1559,6 +1585,7 @@ class BackupCoordinator:
         request_id: str | None,
         source_ip: str | None,
     ) -> None:
+        actor_id = str(actor_user.id)
         with self._state_lock:
             self._check_running = True
 
@@ -1567,7 +1594,7 @@ class BackupCoordinator:
                 res = self._agent().check_backup_repo(
                     CheckBackupRepoParams(read_data_subset=read_data_subset),  # type: ignore[arg-type]
                     request_id=request_id or f"chk-{uuid.uuid4().hex[:12]}",
-                    actor_id=actor_user.id,
+                    actor_id=actor_id,
                 )
                 ok = bool(res.get("ok", False))
                 now = _utcnow()
@@ -1580,7 +1607,7 @@ class BackupCoordinator:
                         record_event(
                             db,
                             actor_type=AuditActorType.ADMIN,
-                            actor_id=actor_user.id,
+                            actor_id=actor_id,
                             action="backup.repo.checked",
                             target_type="backup_repo",
                             target_id="local",
@@ -1598,7 +1625,7 @@ class BackupCoordinator:
                     record_failure_event(
                         session_factory=self._session_factory,
                         actor_type=AuditActorType.ADMIN,
-                        actor_id=actor_user.id,
+                        actor_id=actor_id,
                         action="backup.repo.checked",
                         target_type="backup_repo",
                         target_id="local",
@@ -1628,7 +1655,7 @@ class BackupCoordinator:
                 record_failure_event(
                     session_factory=self._session_factory,
                     actor_type=AuditActorType.ADMIN,
-                    actor_id=actor_user.id,
+                    actor_id=actor_id,
                     action="backup.repo.checked",
                     target_type="backup_repo",
                     target_id="local",
@@ -1675,6 +1702,9 @@ class BackupCoordinator:
                 actor_id=actor_id,
             )
             pruned_ids = list(res.get("pruned_snapshot_ids") or [])
+            kept_count = int(res.get("kept_count") or 0)
+            removed_count = int(res.get("removed_count") if res.get("removed_count") is not None else len(pruned_ids))
+            summary_text = str(res.get("output_excerpt") or "")[:4096]
             now = _utcnow()
             with self._session_factory() as db:
                 if not dry_run and pruned_ids:
@@ -1699,12 +1729,27 @@ class BackupCoordinator:
                     source_ip=source_ip,
                     details={
                         "dry_run": dry_run,
-                        "removed_count": len(pruned_ids),
-                        "kept_count": int(res.get("kept_count") or 0),
+                        "removed_count": removed_count,
+                        "kept_count": kept_count,
                     },
                 )
                 db.commit()
+            with self._state_lock:
+                self._last_prune_at = now
+                self._last_prune_dry_run = bool(dry_run)
+                self._last_prune_ok = True
+                self._last_prune_kept_count = kept_count
+                self._last_prune_removed_count = removed_count
+                self._last_prune_summary = summary_text
         except Exception:
+            now = _utcnow()
+            with self._state_lock:
+                self._last_prune_at = now
+                self._last_prune_dry_run = bool(dry_run)
+                self._last_prune_ok = False
+                self._last_prune_kept_count = None
+                self._last_prune_removed_count = None
+                self._last_prune_summary = "Retention prune failed."
             record_failure_event(
                 session_factory=self._session_factory,
                 actor_type=actor_type,
@@ -1748,6 +1793,7 @@ class BackupCoordinator:
                     "Cannot run destructive prune while a restore job is active.",
                 )
 
+        actor_id = str(actor_user.id)
         self._executor.submit(
             self._execute_prune,
             keep_last=keep_last,
@@ -1758,7 +1804,7 @@ class BackupCoordinator:
             confirm_prune=confirm_prune,
             tags=tags,
             actor_type=AuditActorType.ADMIN,
-            actor_id=actor_user.id,
+            actor_id=actor_id,
             request_id=request_id,
             source_ip=source_ip,
         )
@@ -1919,6 +1965,7 @@ class BackupCoordinator:
         app_slug = bkp.app_id
         mode = payload.mode
         stop_first = payload.stop_app_first
+        actor_id = str(actor_user.id)
 
         def _run_restore() -> None:
             started_mono = time.monotonic()
@@ -1945,7 +1992,7 @@ class BackupCoordinator:
                             tags=safety_job_ctx["tags"],
                             owner_request_id=owner_req,
                             actor_type=AuditActorType.ADMIN,
-                            actor_id=actor_user.id,
+                            actor_id=actor_id,
                             request_id=request_id,
                             source_ip=source_ip,
                             release_lock=False,
@@ -1956,14 +2003,18 @@ class BackupCoordinator:
                     insp = self._agent().inspect_stack(
                         InspectStackParams(app_id=app_slug),
                         request_id=request_id or f"insp-{rst_id[:8]}",
-                        actor_id=actor_user.id,
+                        actor_id=actor_id,
                     )
                     running_state = str(insp.get("actual_state") or "")
+                    has_running_container = any(
+                        isinstance(c, dict) and str(c.get("state") or "").lower() == "running"
+                        for c in (insp.get("containers") or [])
+                    )
                     if running_state in (
                         AppActualState.RUNNING_HEALTHY.value,
                         AppActualState.DEGRADED.value,
                         AppActualState.DEPLOYING.value,
-                    ):
+                    ) or has_running_container:
                         if not stop_first:
                             raise RuntimeError(
                                 "Application is currently running; re-submit with stop_app_first=True."
@@ -1971,7 +2022,7 @@ class BackupCoordinator:
                         self._agent().stop_stack(
                             StopStackParams(app_id=app_slug, app_row_id=lock_app_row_id),
                             request_id=request_id or f"stop-{rst_id[:8]}",
-                            actor_id=actor_user.id,
+                            actor_id=actor_id,
                         )
                         with self._session_factory() as sdb:
                             arow = sdb.get(App, lock_app_row_id)
@@ -1990,7 +2041,7 @@ class BackupCoordinator:
                         target_volumes=target_vols,
                     ),
                     request_id=request_id or f"rst-{rst_id[:8]}",
-                    actor_id=actor_user.id,
+                    actor_id=actor_id,
                     timeout_seconds=float(self._settings.backup_cmd_timeout_s),
                 )
 
@@ -2030,7 +2081,7 @@ class BackupCoordinator:
                     record_event(
                         rdb,
                         actor_type=AuditActorType.ADMIN,
-                        actor_id=actor_user.id,
+                        actor_id=actor_id,
                         action="restore.drill.succeeded" if is_drill else "restore.succeeded",
                         target_type="restore_job",
                         target_id=rst_id,
@@ -2059,7 +2110,7 @@ class BackupCoordinator:
                 record_failure_event(
                     session_factory=self._session_factory,
                     actor_type=AuditActorType.ADMIN,
-                    actor_id=actor_user.id,
+                    actor_id=actor_id,
                     action="restore.drill.failed" if is_drill else "restore.failed",
                     target_type="restore_job",
                     target_id=rst_id,

@@ -50,6 +50,12 @@ class BackupRepoStatusResponse(BaseModel):
     last_check_subset: str | None = None
     last_check_errors_found: bool | None = None
     last_check_summary: str | None = None
+    last_prune_at: datetime | None = None
+    last_prune_dry_run: bool | None = None
+    last_prune_ok: bool | None = None
+    last_prune_kept_count: int | None = None
+    last_prune_removed_count: int | None = None
+    last_prune_summary: str | None = None
     last_succeeded_at: datetime | None = None
     last_layer1_succeeded_at: datetime | None = None
     last_layer2_succeeded_at: datetime | None = None
