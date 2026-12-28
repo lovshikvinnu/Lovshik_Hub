@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -172,6 +173,21 @@ class AppTelemetrySummaryResponse(BaseModel):
     containers: list[ContainerMetricResponse]
 
 
+class BackupStatusSummaryResponse(BaseModel):
+    """Cached SQLite backup status summary (zero live restic calls per poll)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    last_succeeded_at: datetime | None = None
+    last_layer1_succeeded_at: datetime | None = None
+    last_layer2_succeeded_at: datetime | None = None
+    last_failed_at: datetime | None = None
+    last_verified_at: datetime | None = None
+    total_succeeded: int = 0
+    failed_24h: int = 0
+    scheduler_enabled: bool = False
+
+
 class SystemStatusResponse(BaseModel):
     """System-wide host, Docker, Caddy, budget, and managed-app status."""
 
@@ -187,6 +203,7 @@ class SystemStatusResponse(BaseModel):
     memory_budget: MemoryBudgetResponse
     apps: list[AppTelemetrySummaryResponse]
     warnings: list[TelemetryWarningResponse]
+    backups: BackupStatusSummaryResponse | None = None
 
 
 class AppMetricsResponse(BaseModel):
