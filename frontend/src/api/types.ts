@@ -110,3 +110,198 @@ export interface AuditEvent {
   outcome: string;
   details: Record<string, unknown>;
 }
+
+export interface LifecycleAcceptedResponse {
+  app_id: string;
+  operation: string;
+  status: string;
+  request_id: string;
+  deployment_id?: string | null;
+}
+
+export interface PurgeRequest {
+  confirm_app_id: string;
+  confirm_destroy_volumes: boolean;
+  remove_images: boolean;
+  remove_project_dir: boolean;
+  remove_secrets: boolean;
+  reason: string;
+}
+
+export interface DeploymentSummary {
+  id: string;
+  app_id: string;
+  action: string;
+  status: string;
+  trigger_actor_id: string;
+  source_type: string;
+  source_ref: string;
+  source_revision: string | null;
+  manifest_version: string;
+  rollback_of_deployment_id: string | null;
+  failure_phase: string | null;
+  error_code: string | null;
+  error_summary: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface DeploymentDetail extends DeploymentSummary {
+  app_row_id: string;
+  source_url: string;
+  manifest_sha256: string;
+  compose_sha256: string;
+  override_sha256: string | null;
+  effective_config: Record<string, unknown>;
+  override_yaml: string | null;
+  image_tags: Record<string, string> | unknown[];
+  log_tail: string | null;
+}
+
+export interface RuntimeVolumeMount {
+  name?: string;
+  destination?: string;
+  type?: string;
+}
+
+export interface RuntimeContainer {
+  id: string;
+  name: string;
+  service: string;
+  state: string;
+  health_status: string;
+  restart_count: number;
+  image_ref: string | null;
+  image_digests: string[];
+  is_entrypoint: boolean;
+  networks: string[];
+  named_volumes: Array<string | RuntimeVolumeMount>;
+  started_at: string | null;
+  exit_code: number | null;
+}
+
+export interface AppRuntimeResponse {
+  app_id: string;
+  desired_state: string;
+  actual_state: string;
+  deployment_id: string | null;
+  source_rev: string | null;
+  containers: RuntimeContainer[];
+}
+
+export type PortBindScope = "loopback" | "lan" | "vpn" | "all_interfaces";
+
+export interface PortApprovalRequest {
+  host_port: number;
+  host_bind_ip: string;
+  bind_scope: PortBindScope;
+  reason: string;
+}
+
+export interface PortApprovalResponse {
+  id: string;
+  port_name: string;
+  service: string;
+  container_port: number;
+  protocol: string;
+  host_port: number;
+  host_bind_ip: string;
+  bind_scope: PortBindScope;
+  reason: string;
+  approved_by_user_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeclaredPortView {
+  port_name: string;
+  service: string;
+  container_port: number;
+  protocol: string;
+  host_expose_requested: boolean;
+  approval: PortApprovalResponse | null;
+}
+
+export interface Tier1LimitsView {
+  max_memory_mb: number;
+  max_cpus: number;
+  deploy_health_timeout_max_s: number;
+  log_max_size_bytes: number;
+  log_max_file_max: number;
+}
+
+export interface EffectiveDiffRow {
+  field: string;
+  manifest_value: unknown;
+  override_value: unknown;
+  effective_value: unknown;
+  source: "default" | "manifest" | "override";
+  clamped: boolean;
+}
+
+export interface AppOverrideVersion {
+  id: string;
+  app_row_id: string;
+  app_id: string;
+  version: number;
+  overrides: {
+    resources?: { memory_mb?: number; cpus?: number };
+    env?: Record<string, string | number | boolean>;
+    logging?: { max_size?: string; max_file?: number };
+    healthcheck?: { wait_timeout_s?: number; poll_interval_s?: number };
+  };
+  overrides_sha256: string;
+  changed_fields: string[];
+  reason: string;
+  created_by_user_id: string;
+  created_at: string;
+  superseded_at: string | null;
+}
+
+export interface AppOverridesView {
+  app_id: string;
+  active_version: number | null;
+  active_override: AppOverrideVersion | null;
+  pending_redeploy: boolean;
+  clamped_fields: string[];
+  tier1_limits: Tier1LimitsView;
+  effective: Record<string, unknown>;
+  diff: EffectiveDiffRow[];
+}
+
+export interface OverridePutRequest {
+  overrides: {
+    resources?: { memory_mb?: number; cpus?: number };
+    env?: Record<string, string | number | boolean>;
+    logging?: { max_size?: string; max_file?: number };
+    healthcheck?: { wait_timeout_s?: number; poll_interval_s?: number };
+  };
+  reason: string;
+  expected_version?: number;
+}
+
+export interface SecretKeyStatus {
+  key: string;
+  is_required: boolean;
+}
+
+export interface AppSecretsView {
+  app_id: string;
+  sops_configured: boolean;
+  sops_available: boolean;
+  age_key_ready: boolean;
+  file_exists: boolean;
+  required_secrets: string[];
+  configured_keys: string[];
+  missing_required: string[];
+  extra_keys: string[];
+  last_modified_at: string | null;
+  pending_redeploy: boolean;
+  secrets: SecretKeyStatus[];
+}
+
+export interface SecretUpsertRequest {
+  secrets: Record<string, string>;
+  reason: string;
+}
