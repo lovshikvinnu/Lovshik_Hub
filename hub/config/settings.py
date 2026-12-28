@@ -22,6 +22,11 @@ _DOMAIN_SUFFIX_RE = re.compile(
 )
 _AGE_RECIPIENT_RE = re.compile(r"^age1[02-9ac-hj-np-z]+$")
 _SHELL_META_RE = re.compile(r"[;&|`$><\r\n\x00'\"\\]")
+_REMOTE_RESTIC_PREFIXES = ("s3:", "rclone:", "sftp:", "rest:", "gs:", "azure:")
+_OCI_IMAGE_REF_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]{1,5})?(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*"
+    r"(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(?:@sha256:[0-9a-f]{64})?$"
+)
 
 
 def _parse_bool(raw: str, var_name: str) -> bool:
@@ -85,6 +90,31 @@ def _default_git_keys_dir(env: str) -> Path:
     if env == "development":
         return Path(os.path.abspath(str(Path("~/.lovshik-hub/git-keys").expanduser())))
     return Path("/etc/lovshik-hub/git-keys")
+
+
+def _default_restic_password_file(env: str) -> Path:
+    if env == "development":
+        return Path(os.path.abspath(str(Path("~/.lovshik-hub/restic/password").expanduser())))
+    return Path("/etc/lovshik-hub/restic/password")
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def _normalize_local_restic_repo(raw: str | Path) -> Path:
+    if not isinstance(raw, (str, Path)):
+        raise ValueError("HUB_RESTIC_REPOSITORY must be a local filesystem path.")
+    text = str(raw).strip()
+    if not text or "\x00" in text:
+        raise ValueError("HUB_RESTIC_REPOSITORY must be a non-empty valid path.")
+    lower = text.lower()
+    if "://" in lower or any(lower.startswith(prefix) for prefix in _REMOTE_RESTIC_PREFIXES):
+        raise ValueError("HUB_RESTIC_REPOSITORY must be a local filesystem path (remote schemes are forbidden in M5).")
+    expanded = Path(text).expanduser()
+    if not expanded.is_absolute():
+        expanded = _DEFAULT_REPO_ROOT / expanded
+    return Path(os.path.abspath(str(expanded)))
 
 
 def _validate_strict_float(value: Any, var_name: str) -> float:
@@ -200,6 +230,32 @@ class Settings(BaseModel):
         )
     )
 
+    # M5 backup & restore settings (local-only backend in M5; boot-resilient without restic on disk).
+    backup_backend: Literal["local"] = "local"
+    restic_repository: Path = Field(
+        default_factory=lambda: _normalize_local_restic_repo(_DEFAULT_REPO_ROOT / "data" / "restic-repo")
+    )
+    restic_password_file: Path = Field(default=Path("/etc/lovshik-hub/restic/password"))
+    backup_staging_dir: Path = Field(
+        default_factory=lambda: _normalize_path_abs(
+            _DEFAULT_REPO_ROOT / "data" / "backups" / "staging",
+            "HUB_BACKUP_STAGING_DIR",
+        )
+    )
+    backup_restore_drill_dir: Path = Field(
+        default_factory=lambda: _normalize_path_abs(
+            _DEFAULT_REPO_ROOT / "data" / "backups" / "restore-drills",
+            "HUB_BACKUP_RESTORE_DRILL_DIR",
+        )
+    )
+    backup_helper_image: str = "busybox:1.36"
+    backup_hook_timeout_max_s: int = Field(default=120, ge=10, le=300)
+    backup_hook_output_max_bytes: int = Field(default=65_536, ge=4_096, le=262_144)
+    backup_scheduler_enabled: bool = False
+    backup_scheduler_poll_s: int = Field(default=30, ge=5, le=300)
+    backup_cmd_timeout_s: int = Field(default=1800, ge=60, le=7200)
+    backup_min_free_bytes: int = Field(default=1_073_741_824, ge=67_108_864)
+
     @model_validator(mode="before")
     @classmethod
     def _apply_env_dependent_defaults(cls, data: Any) -> Any:
@@ -213,6 +269,8 @@ class Settings(BaseModel):
                 updated["agent_socket_path"] = _default_agent_socket_path(resolved_env)
             if "git_keys_dir" not in updated:
                 updated["git_keys_dir"] = _default_git_keys_dir(resolved_env)
+            if "restic_password_file" not in updated:
+                updated["restic_password_file"] = _default_restic_password_file(resolved_env)
         return updated
 
     @field_validator("database_url")
@@ -447,6 +505,80 @@ class Settings(BaseModel):
     def _validate_ui_dist_dir(cls, value: str | Path) -> Path:
         return _normalize_path_abs(value, "HUB_UI_DIST_DIR")
 
+    @field_validator("backup_backend", mode="before")
+    @classmethod
+    def _validate_backup_backend(cls, value: Any) -> str:
+        if not isinstance(value, str) or value != "local":
+            raise ValueError("HUB_BACKUP_BACKEND must be 'local' in M5 (remote backends are not supported).")
+        return value
+
+    @field_validator("restic_repository", mode="before")
+    @classmethod
+    def _validate_restic_repository(cls, value: str | Path) -> Path:
+        return _normalize_local_restic_repo(value)
+
+    @field_validator("restic_password_file", mode="before")
+    @classmethod
+    def _validate_restic_password_file(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_RESTIC_PASSWORD_FILE")
+
+    @field_validator("backup_staging_dir", mode="before")
+    @classmethod
+    def _validate_backup_staging_dir(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_BACKUP_STAGING_DIR")
+
+    @field_validator("backup_restore_drill_dir", mode="before")
+    @classmethod
+    def _validate_backup_restore_drill_dir(cls, value: str | Path) -> Path:
+        return _normalize_path_abs(value, "HUB_BACKUP_RESTORE_DRILL_DIR")
+
+    @field_validator("backup_helper_image", mode="before")
+    @classmethod
+    def _validate_backup_helper_image(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("HUB_BACKUP_HELPER_IMAGE must be a valid OCI image reference string.")
+        if not value or len(value) > 255 or value.startswith("-"):
+            raise ValueError("HUB_BACKUP_HELPER_IMAGE must be a non-empty image reference up to 255 chars.")
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("HUB_BACKUP_HELPER_IMAGE must not contain whitespace or control characters.")
+        if not _OCI_IMAGE_REF_RE.fullmatch(value):
+            raise ValueError(f"HUB_BACKUP_HELPER_IMAGE is not a valid OCI image reference: {value!r}.")
+        return value
+
+    @field_validator("backup_hook_timeout_max_s", mode="before")
+    @classmethod
+    def _validate_backup_hook_timeout_max_s(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_BACKUP_HOOK_TIMEOUT_MAX_S")
+
+    @field_validator("backup_hook_output_max_bytes", mode="before")
+    @classmethod
+    def _validate_backup_hook_output_max_bytes(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_BACKUP_HOOK_OUTPUT_MAX_BYTES")
+
+    @field_validator("backup_scheduler_enabled", mode="before")
+    @classmethod
+    def _validate_backup_scheduler_enabled(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return _parse_bool(value, "HUB_BACKUP_SCHEDULER_ENABLED")
+        raise ValueError("HUB_BACKUP_SCHEDULER_ENABLED must be a boolean ('true'/'false').")
+
+    @field_validator("backup_scheduler_poll_s", mode="before")
+    @classmethod
+    def _validate_backup_scheduler_poll_s(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_BACKUP_SCHEDULER_POLL_S")
+
+    @field_validator("backup_cmd_timeout_s", mode="before")
+    @classmethod
+    def _validate_backup_cmd_timeout_s(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_BACKUP_CMD_TIMEOUT_S")
+
+    @field_validator("backup_min_free_bytes", mode="before")
+    @classmethod
+    def _validate_backup_min_free_bytes(cls, value: Any) -> int:
+        return _validate_strict_int(value, "HUB_BACKUP_MIN_FREE_BYTES")
+
     @field_validator("ingress_domain_suffix", mode="before")
     @classmethod
     def _validate_ingress_domain_suffix(cls, value: Any) -> str:
@@ -485,6 +617,35 @@ class Settings(BaseModel):
             raise ValueError(
                 "HUB_DEFAULT_PIDS_LIMIT must be less than or equal to HUB_MAX_PIDS_LIMIT."
             )
+        repo_root_abs = Path(os.path.abspath(str(_DEFAULT_REPO_ROOT)))
+        repo_root_real = Path(os.path.realpath(str(_DEFAULT_REPO_ROOT)))
+        pw_abs = self.restic_password_file
+        pw_real = Path(os.path.realpath(str(pw_abs)))
+        if pw_abs.is_relative_to(repo_root_abs) or pw_real.is_relative_to(repo_root_real):
+            raise ValueError(
+                "HUB_RESTIC_PASSWORD_FILE must reside outside the repository root (config/, data/, and Git tree)."
+            )
+        if _paths_overlap(self.backup_staging_dir, self.backup_restore_drill_dir):
+            raise ValueError(
+                "HUB_BACKUP_STAGING_DIR and HUB_BACKUP_RESTORE_DRILL_DIR must not overlap."
+            )
+        if _paths_overlap(self.backup_staging_dir, self.restic_repository):
+            raise ValueError(
+                "HUB_BACKUP_STAGING_DIR and HUB_RESTIC_REPOSITORY must not overlap."
+            )
+        if _paths_overlap(self.backup_restore_drill_dir, self.restic_repository):
+            raise ValueError(
+                "HUB_BACKUP_RESTORE_DRILL_DIR and HUB_RESTIC_REPOSITORY must not overlap."
+            )
+        for other_label, other_path in (
+            ("HUB_RESTIC_REPOSITORY", self.restic_repository),
+            ("HUB_BACKUP_STAGING_DIR", self.backup_staging_dir),
+            ("HUB_BACKUP_RESTORE_DRILL_DIR", self.backup_restore_drill_dir),
+        ):
+            if _paths_overlap(pw_abs, other_path) or _paths_overlap(pw_real, Path(os.path.realpath(str(other_path)))):
+                raise ValueError(
+                    f"HUB_RESTIC_PASSWORD_FILE must not overlap {other_label}."
+                )
         return self
 
     @classmethod
@@ -590,6 +751,33 @@ class Settings(BaseModel):
             kwargs["log_stream_idle_timeout_s"] = source["HUB_LOG_STREAM_IDLE_TIMEOUT_S"]
         if "HUB_LOG_STREAM_HEARTBEAT_S" in source:
             kwargs["log_stream_heartbeat_s"] = source["HUB_LOG_STREAM_HEARTBEAT_S"]
+        if "HUB_BACKUP_BACKEND" in source:
+            kwargs["backup_backend"] = source["HUB_BACKUP_BACKEND"]
+        if "HUB_RESTIC_REPOSITORY" in source:
+            kwargs["restic_repository"] = source["HUB_RESTIC_REPOSITORY"]
+        if "HUB_RESTIC_PASSWORD_FILE" in source:
+            kwargs["restic_password_file"] = source["HUB_RESTIC_PASSWORD_FILE"]
+        if "HUB_BACKUP_STAGING_DIR" in source:
+            kwargs["backup_staging_dir"] = source["HUB_BACKUP_STAGING_DIR"]
+        if "HUB_BACKUP_RESTORE_DRILL_DIR" in source:
+            kwargs["backup_restore_drill_dir"] = source["HUB_BACKUP_RESTORE_DRILL_DIR"]
+        if "HUB_BACKUP_HELPER_IMAGE" in source:
+            kwargs["backup_helper_image"] = source["HUB_BACKUP_HELPER_IMAGE"]
+        if "HUB_BACKUP_HOOK_TIMEOUT_MAX_S" in source:
+            kwargs["backup_hook_timeout_max_s"] = source["HUB_BACKUP_HOOK_TIMEOUT_MAX_S"]
+        if "HUB_BACKUP_HOOK_OUTPUT_MAX_BYTES" in source:
+            kwargs["backup_hook_output_max_bytes"] = source["HUB_BACKUP_HOOK_OUTPUT_MAX_BYTES"]
+        if "HUB_BACKUP_SCHEDULER_ENABLED" in source:
+            kwargs["backup_scheduler_enabled"] = _parse_bool(
+                source["HUB_BACKUP_SCHEDULER_ENABLED"],
+                "HUB_BACKUP_SCHEDULER_ENABLED",
+            )
+        if "HUB_BACKUP_SCHEDULER_POLL_S" in source:
+            kwargs["backup_scheduler_poll_s"] = source["HUB_BACKUP_SCHEDULER_POLL_S"]
+        if "HUB_BACKUP_CMD_TIMEOUT_S" in source:
+            kwargs["backup_cmd_timeout_s"] = source["HUB_BACKUP_CMD_TIMEOUT_S"]
+        if "HUB_BACKUP_MIN_FREE_BYTES" in source:
+            kwargs["backup_min_free_bytes"] = source["HUB_BACKUP_MIN_FREE_BYTES"]
 
         return cls(**kwargs)
 

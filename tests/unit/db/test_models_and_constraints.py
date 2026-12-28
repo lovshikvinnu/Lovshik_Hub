@@ -60,12 +60,16 @@ def _create_app_record(
 
 def test_metadata_tables_columns_and_indexes(migrated_engine: Engine) -> None:
     assert sorted(Base.metadata.tables.keys()) == [
+        "app_backup_hook_approvals",
         "app_config_overrides",
         "app_operation_locks",
         "app_port_approvals",
         "apps",
         "audit_events",
+        "backup_schedules",
+        "backups",
         "deployments",
+        "restore_jobs",
         "routes",
         "sessions",
         "users",

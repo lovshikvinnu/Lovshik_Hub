@@ -15,3 +15,7 @@ class DeploymentImmutabilityError(RuntimeError):
 
 class OverrideImmutabilityError(RuntimeError):
     """Raised when an operation violates app_config_overrides immutability."""
+
+
+class BackupImmutabilityError(RuntimeError):
+    """Raised when an operation violates backup, hook approval, or restore job immutability."""
