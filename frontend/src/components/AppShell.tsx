@@ -1,11 +1,12 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { Activity, Boxes, FileText, Globe, LogOut, Server } from "lucide-react";
+import { Activity, Archive, Boxes, FileText, Globe, LogOut, Server } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { HostTelemetryBar } from "./HostTelemetryBar";
 
 const NAV_ITEMS = [
   { to: "/apps", label: "Apps", icon: Boxes },
   { to: "/routes", label: "Routes", icon: Globe },
+  { to: "/backups", label: "Backups", icon: Archive },
   { to: "/system", label: "System", icon: Activity },
   { to: "/audit-logs", label: "Audit Logs", icon: FileText },
 ];

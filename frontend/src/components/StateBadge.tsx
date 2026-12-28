@@ -31,6 +31,14 @@ const BADGE_STYLES: Record<string, string> = {
   enforce: "bg-violet-500/15 text-violet-300 border-violet-500/30",
   warn: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   oom: "bg-rose-500/20 text-rose-200 border-rose-500/40",
+  pruned: "bg-slate-700/40 text-slate-400 border-slate-600/50",
+  layer1: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+  layer2: "bg-violet-500/15 text-violet-300 border-violet-500/30",
+  full: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
+  drill: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30",
+  stage: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+  live: "bg-rose-500/15 text-rose-300 border-rose-500/30",
+  stale: "bg-amber-500/15 text-amber-300 border-amber-500/30",
 };
 
 export function StateBadge({ value }: { value: string }) {

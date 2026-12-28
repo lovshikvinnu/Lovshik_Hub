@@ -425,6 +425,17 @@ export interface AppTelemetrySummary {
   containers: ContainerMetric[];
 }
 
+export interface BackupStatusSummaryResponse {
+  last_succeeded_at: string | null;
+  last_layer1_succeeded_at: string | null;
+  last_layer2_succeeded_at: string | null;
+  last_failed_at: string | null;
+  last_verified_at: string | null;
+  total_succeeded: number;
+  failed_24h: number;
+  scheduler_enabled: boolean;
+}
+
 export interface SystemStatusResponse {
   status: "healthy" | "degraded";
   agent_reachable: boolean;
@@ -436,6 +447,7 @@ export interface SystemStatusResponse {
   memory_budget: MemoryBudget;
   apps: AppTelemetrySummary[];
   warnings: TelemetryWarning[];
+  backups?: BackupStatusSummaryResponse | null;
 }
 
 export interface AppMetricsResponse {
@@ -443,4 +455,244 @@ export interface AppMetricsResponse {
   collected_at: string;
   containers: ContainerMetric[];
   warnings: TelemetryWarning[];
+}
+
+// --- M5 Backups & Restore Contracts ---
+
+export interface BackupRepoStatusResponse {
+  agent_reachable: boolean;
+  backend: string;
+  restic_available: boolean;
+  restic_version: string | null;
+  password_custody_ok: boolean;
+  password_custody_error: string | null;
+  repo_initialized: boolean;
+  repo_busy: boolean;
+  free_bytes_ok: boolean;
+  free_bytes: number;
+  scheduler_enabled: boolean;
+  check_running: boolean;
+  prune_running: boolean;
+  last_check_at: string | null;
+  last_check_ok: boolean | null;
+  last_check_subset: string | null;
+  last_check_errors_found: boolean | null;
+  last_check_summary: string | null;
+  last_prune_at: string | null;
+  last_prune_dry_run: boolean | null;
+  last_prune_ok: boolean | null;
+  last_prune_kept_count: number | null;
+  last_prune_removed_count: number | null;
+  last_prune_summary: string | null;
+  last_succeeded_at: string | null;
+  last_layer1_succeeded_at: string | null;
+  last_layer2_succeeded_at: string | null;
+  last_failed_at: string | null;
+  last_verified_at: string | null;
+  total_succeeded: number;
+  failed_24h: number;
+}
+
+export interface RepoInitRequest {
+  confirm_init: boolean;
+}
+
+export interface RepoInitResponse {
+  backend: string;
+  initialized: boolean;
+  already_initialized: boolean;
+  restic_version: string | null;
+}
+
+export interface BackupCheckRequest {
+  read_data_subset: "none" | "5%" | "10%" | "all";
+  reason?: string | null;
+}
+
+export interface BackupPruneRequest {
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  dry_run: boolean;
+  confirm_prune: boolean;
+  tags: string[];
+  reason?: string | null;
+}
+
+export interface BackupAsyncAcceptedResponse {
+  accepted: boolean;
+  operation: string;
+  request_id: string | null;
+}
+
+export interface BackupCreateRequest {
+  layer: "layer1" | "layer2" | "full";
+  app_id?: string | null;
+  reason?: string | null;
+}
+
+export interface BackupResponse {
+  id: string;
+  group_id: string | null;
+  layer: string;
+  trigger_type: string;
+  schedule_id: string | null;
+  app_id: string | null;
+  restic_snapshot_id: string | null;
+  repo_backend: string;
+  tags: string[];
+  included_targets: string[];
+  hook_approval_id: string | null;
+  hook_executed: boolean;
+  hook_exit_code: number | null;
+  hook_duration_ms: number | null;
+  status: string;
+  size_bytes: number | null;
+  files_count: number | null;
+  duration_ms: number | null;
+  error_code: string | null;
+  error_summary: string | null;
+  reason: string | null;
+  created_by_user_id: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  last_verified_at: string | null;
+  restore_verified_at: string | null;
+  pruned_at: string | null;
+}
+
+export interface BackupDispatchResponse {
+  group_id: string | null;
+  backups: BackupResponse[];
+}
+
+export interface RestoreRequest {
+  mode: "drill" | "stage" | "live";
+  confirm_backup_id?: string | null;
+  confirm_app_id?: string | null;
+  confirm_overwrite: boolean;
+  stop_app_first: boolean;
+  skip_safety_backup: boolean;
+  reason: string;
+}
+
+export interface RestoreJobResponse {
+  id: string;
+  backup_id: string;
+  mode: string;
+  target_layer: string;
+  app_id: string | null;
+  target_volumes: string[];
+  safety_backup_id: string | null;
+  status: string;
+  verification: Record<string, unknown>;
+  duration_ms: number | null;
+  error_code: string | null;
+  error_summary: string | null;
+  reason: string;
+  requested_by_user_id: string;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface BackupScheduleCreateRequest {
+  name: string;
+  enabled: boolean;
+  layer: "layer1" | "layer2" | "full";
+  app_id?: string | null;
+  schedule_kind: "interval_hours" | "daily_utc" | "weekly_utc";
+  interval_hours?: number | null;
+  time_utc?: string | null;
+  day_of_week?: number | null;
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  auto_prune: boolean;
+}
+
+export interface BackupScheduleUpdateRequest {
+  name?: string | null;
+  enabled?: boolean | null;
+  schedule_kind?: "interval_hours" | "daily_utc" | "weekly_utc" | null;
+  interval_hours?: number | null;
+  time_utc?: string | null;
+  day_of_week?: number | null;
+  keep_last?: number | null;
+  keep_daily?: number | null;
+  keep_weekly?: number | null;
+  keep_monthly?: number | null;
+  auto_prune?: boolean | null;
+}
+
+export interface BackupScheduleResponse {
+  id: string;
+  name: string;
+  enabled: boolean;
+  layer: string;
+  app_id: string | null;
+  schedule_kind: string;
+  interval_hours: number | null;
+  time_utc: string | null;
+  day_of_week: number | null;
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  auto_prune: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_backup_id: string | null;
+  last_status: string | null;
+  created_by_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackupVolumeView {
+  volume: string;
+  mount_path: string;
+}
+
+export interface DeclaredPreBackupHookView {
+  service: string;
+  executable: string;
+  args: string[];
+  timeout_s: number;
+  working_dir: string | null;
+  hook_spec_sha256: string;
+  allowlisted: boolean;
+}
+
+export interface BackupHookApprovalResponse {
+  id: string;
+  app_id: string;
+  service: string;
+  manifest_version: string;
+  hook_spec_sha256: string;
+  hook_spec: Record<string, unknown>;
+  approved_by_user_id: string;
+  reason: string;
+  approved_at: string;
+  revoked_at: string | null;
+  revoked_by_user_id: string | null;
+  created_at: string;
+}
+
+export interface BackupHookApproveRequest {
+  expected_sha256: string;
+  reason: string;
+}
+
+export interface AppBackupHooksResponse {
+  app_id: string;
+  backup_volumes: BackupVolumeView[];
+  strategy: string | null;
+  pre_backup_hook: DeclaredPreBackupHookView | null;
+  hook_validation_error: string | null;
+  active_approval: BackupHookApprovalResponse | null;
+  drift_detected: boolean;
 }
