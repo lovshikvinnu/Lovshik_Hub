@@ -8,6 +8,7 @@ export default {
         surface: "var(--bg-surface)",
         subtle: "var(--bg-subtle)",
         elevated: "var(--bg-elevated)",
+        terminal: "var(--bg-terminal)",
         hairline: "var(--border-hairline)",
         strong: "var(--border-strong)",
         ink: "var(--text-primary)",
@@ -15,6 +16,8 @@ export default {
         "ink-muted": "var(--text-muted)",
         accent: "var(--accent)",
         "accent-hover": "var(--accent-hover)",
+        "accent-ink": "var(--accent-ink)",
+        "accent-text": "var(--accent-text)",
       },
       fontFamily: {
         sans: [

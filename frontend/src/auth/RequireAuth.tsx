@@ -8,7 +8,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
 
   if (status === "loading") {
     return (
-      <div className="flex h-full min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
+      <div className="flex h-full min-h-screen items-center justify-center bg-canvas text-xs text-ink-muted">
         Verifying session…
       </div>
     );

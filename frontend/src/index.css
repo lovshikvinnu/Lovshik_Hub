@@ -2,41 +2,203 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
+/* ==========================================================================
+   Lovshik Hub — Minimal Premium: Quiet Engineering Design Tokens
+   Dual-theme (dark & light) with WCAG 2.1 AA contrast verified across surfaces
+   ========================================================================== */
+
+:root,
+:root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Neutral graphite / zinc surfaces */
-  --bg-canvas: #0c0d0f;
-  --bg-surface: #111316;
-  --bg-subtle: #17191d;
-  --bg-elevated: #1b1e23;
+  /* Neutral graphite / charcoal surfaces */
+  --bg-canvas: #111211;
+  --bg-surface: #171918;
+  --bg-subtle: #1e211f;
+  --bg-elevated: #232725;
+  --bg-terminal: #0e100f;
 
   /* Hairline borders */
-  --border-hairline: #22252b;
-  --border-strong: #2f343d;
+  --border-hairline: #2a2f2c;
+  --border-strong: #3c433f;
 
   /* Typography */
-  --text-primary: #eceef1;
-  --text-secondary: #9ca3af;
-  --text-muted: #6b7280;
+  --text-primary: #e8eae8;
+  --text-secondary: #a5ada7;
+  --text-muted: #8b938d;
 
-  /* Single muted accent */
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-subtle: rgba(59, 130, 246, 0.1);
+  /* Muted mineral green accent */
+  --accent: #7e9b85;
+  --accent-hover: #93ae99;
+  --accent-text: #96b39d;
+  --accent-ink: #101411;
+  --accent-subtle: rgba(126, 155, 133, 0.12);
+  --accent-border: rgba(126, 155, 133, 0.34);
 
-  /* Desaturated semantic states */
-  --status-healthy: #22c55e;
-  --status-warning: #eab308;
-  --status-critical: #ef4444;
-  --status-info: #60a5fa;
-  --status-neutral: #6b7280;
+  /* Desaturated semantic status colors */
+  --status-healthy: #6ea87d;
+  --status-healthy-text: #92c49f;
+  --status-healthy-bg: rgba(110, 168, 125, 0.10);
+  --status-healthy-border: rgba(110, 168, 125, 0.30);
 
-  /* Accessible semantic foreground tints on dark surfaces */
-  --status-healthy-text: #9bdba9;
-  --status-warning-text: #e5d08a;
-  --status-critical-text: #f2a2a2;
-  --status-info-text: #9cc3f8;
+  --status-warning: #c49d4f;
+  --status-warning-text: #d9bb7c;
+  --status-warning-bg: rgba(196, 157, 79, 0.10);
+  --status-warning-border: rgba(196, 157, 79, 0.32);
+  --status-warning-fill: #c49d4f;
+  --status-warning-fill-hover: #b28c42;
+  --status-warning-ink: #12100b;
+
+  --status-critical: #cf6666;
+  --status-critical-text: #e89696;
+  --status-critical-bg: rgba(207, 102, 102, 0.10);
+  --status-critical-border: rgba(207, 102, 102, 0.32);
+  --status-critical-fill: #b84747;
+  --status-critical-fill-hover: #a33b3b;
+  --status-critical-ink: #ffffff;
+
+  --status-info: #7b999c;
+  --status-info-text: #9eb9bc;
+  --status-info-bg: rgba(123, 153, 156, 0.12);
+  --status-info-border: rgba(123, 153, 156, 0.32);
+
+  --status-neutral: #8b938d;
+
+  /* Elevation & backdrop */
+  --shadow-panel: none;
+  --shadow-elevated: 0 8px 24px rgba(0, 0, 0, 0.40);
+  --scrim: rgba(0, 0, 0, 0.62);
+
+  /* Selection */
+  --selection-bg: rgba(126, 155, 133, 0.28);
+  --selection-text: #e8eae8;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+
+    --bg-canvas: #f6f7f6;
+    --bg-surface: #ffffff;
+    --bg-subtle: #eef0ee;
+    --bg-elevated: #ffffff;
+    --bg-terminal: #f2f4f2;
+
+    --border-hairline: #dfe3df;
+    --border-strong: #c4cbc5;
+
+    --text-primary: #171a18;
+    --text-secondary: #4b534e;
+    --text-muted: #606862;
+
+    --accent: #3d5e48;
+    --accent-hover: #314c3a;
+    --accent-text: #34513e;
+    --accent-ink: #ffffff;
+    --accent-subtle: rgba(61, 94, 72, 0.08);
+    --accent-border: rgba(61, 94, 72, 0.28);
+
+    --status-healthy: #2c6b42;
+    --status-healthy-text: #255c38;
+    --status-healthy-bg: rgba(44, 107, 66, 0.08);
+    --status-healthy-border: rgba(44, 107, 66, 0.26);
+
+    --status-warning: #8c6216;
+    --status-warning-text: #74500f;
+    --status-warning-bg: rgba(140, 98, 22, 0.08);
+    --status-warning-border: rgba(140, 98, 22, 0.26);
+    --status-warning-fill: #8c6216;
+    --status-warning-fill-hover: #74500f;
+    --status-warning-ink: #ffffff;
+
+    --status-critical: #a63636;
+    --status-critical-text: #8f2c2c;
+    --status-critical-bg: rgba(166, 54, 54, 0.08);
+    --status-critical-border: rgba(166, 54, 54, 0.28);
+    --status-critical-fill: #a63636;
+    --status-critical-fill-hover: #8f2c2c;
+    --status-critical-ink: #ffffff;
+
+    --status-info: #3a5d61;
+    --status-info-text: #2f4e52;
+    --status-info-bg: rgba(58, 93, 97, 0.08);
+    --status-info-border: rgba(58, 93, 97, 0.26);
+
+    --status-neutral: #606862;
+
+    --shadow-panel: 0 1px 2px rgba(23, 26, 24, 0.04);
+    --shadow-elevated: 0 8px 24px rgba(23, 26, 24, 0.12);
+    --scrim: rgba(23, 26, 24, 0.42);
+
+    --selection-bg: rgba(61, 94, 72, 0.18);
+    --selection-text: #171a18;
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Cool mineral paper & white surfaces */
+  --bg-canvas: #f6f7f6;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef0ee;
+  --bg-elevated: #ffffff;
+  --bg-terminal: #f2f4f2;
+
+  /* Hairline borders */
+  --border-hairline: #dfe3df;
+  --border-strong: #c4cbc5;
+
+  /* Typography */
+  --text-primary: #171a18;
+  --text-secondary: #4b534e;
+  --text-muted: #606862;
+
+  /* Deep spruce / mineral green accent */
+  --accent: #3d5e48;
+  --accent-hover: #314c3a;
+  --accent-text: #34513e;
+  --accent-ink: #ffffff;
+  --accent-subtle: rgba(61, 94, 72, 0.08);
+  --accent-border: rgba(61, 94, 72, 0.28);
+
+  /* Desaturated semantic status colors */
+  --status-healthy: #2c6b42;
+  --status-healthy-text: #255c38;
+  --status-healthy-bg: rgba(44, 107, 66, 0.08);
+  --status-healthy-border: rgba(44, 107, 66, 0.26);
+
+  --status-warning: #8c6216;
+  --status-warning-text: #74500f;
+  --status-warning-bg: rgba(140, 98, 22, 0.08);
+  --status-warning-border: rgba(140, 98, 22, 0.26);
+  --status-warning-fill: #8c6216;
+  --status-warning-fill-hover: #74500f;
+  --status-warning-ink: #ffffff;
+
+  --status-critical: #a63636;
+  --status-critical-text: #8f2c2c;
+  --status-critical-bg: rgba(166, 54, 54, 0.08);
+  --status-critical-border: rgba(166, 54, 54, 0.28);
+  --status-critical-fill: #a63636;
+  --status-critical-fill-hover: #8f2c2c;
+  --status-critical-ink: #ffffff;
+
+  --status-info: #3a5d61;
+  --status-info-text: #2f4e52;
+  --status-info-bg: rgba(58, 93, 97, 0.08);
+  --status-info-border: rgba(58, 93, 97, 0.26);
+
+  --status-neutral: #606862;
+
+  /* Elevation & backdrop */
+  --shadow-panel: 0 1px 2px rgba(23, 26, 24, 0.04);
+  --shadow-elevated: 0 8px 24px rgba(23, 26, 24, 0.12);
+  --scrim: rgba(23, 26, 24, 0.42);
+
+  /* Selection */
+  --selection-bg: rgba(61, 94, 72, 0.18);
+  --selection-text: #171a18;
 }
 
 @layer base {
@@ -44,10 +206,14 @@
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    color-scheme: dark;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     @apply font-sans;
+  }
+
+  ::selection {
+    background-color: var(--selection-bg);
+    color: var(--selection-text);
   }
 
   :focus-visible {
@@ -80,10 +246,22 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 @layer components {
   .ui-panel {
     background-color: var(--bg-surface);
     border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-panel);
     @apply rounded-lg;
   }
 
@@ -97,27 +275,39 @@
     background-color: var(--bg-canvas);
     border: 1px solid var(--border-strong);
     color: var(--text-primary);
-    @apply w-full rounded-md px-3 py-2 text-sm placeholder:text-ink-muted transition-colors focus:border-accent focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50;
+    @apply w-full rounded-md px-3 py-2 text-sm placeholder:text-ink-muted transition-colors duration-150 focus:border-accent focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .ui-btn-primary {
     background-color: var(--accent);
-    color: #ffffff;
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50;
+    color: var(--accent-ink);
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .ui-btn-secondary {
     background-color: var(--bg-surface);
     border: 1px solid var(--border-strong);
     color: var(--text-primary);
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors duration-150 hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .ui-btn-danger {
-    background-color: rgba(239, 68, 68, 0.12);
-    border: 1px solid rgba(239, 68, 68, 0.35);
-    color: #fca5a5;
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[rgba(239,68,68,0.2)] disabled:cursor-not-allowed disabled:opacity-50;
+    background-color: var(--status-critical-bg);
+    border: 1px solid var(--status-critical-border);
+    color: var(--status-critical-text);
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .ui-btn-danger-solid {
+    background-color: var(--status-critical-fill);
+    color: var(--status-critical-ink);
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 hover:bg-[var(--status-critical-fill-hover)] disabled:cursor-not-allowed disabled:opacity-45;
+  }
+
+  .ui-btn-warning-solid {
+    background-color: var(--status-warning-fill);
+    color: var(--status-warning-ink);
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 hover:bg-[var(--status-warning-fill-hover)] disabled:cursor-not-allowed disabled:opacity-45;
   }
 
   .ui-th {
