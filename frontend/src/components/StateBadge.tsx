@@ -61,21 +61,21 @@ const STATUS_TEXT_CLASS: Record<DotTone, string> = {
   healthy: "text-ink",
   warning: "text-[var(--status-warning-text)]",
   critical: "text-[var(--status-critical-text)]",
-  info: "text-[#b6d3fb]",
+  info: "text-[var(--status-info-text)]",
   neutral: "text-ink-secondary",
 };
 
 const MICRO_TAG_CLASS: Record<string, string> = {
   local: "border-hairline bg-subtle text-ink-secondary",
-  s3: "border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
+  s3: "border-[var(--status-info-border)] bg-[var(--status-info-bg)] text-[var(--status-info-text)]",
   layer1: "border-hairline bg-subtle text-ink-secondary",
   layer2: "border-hairline bg-subtle text-ink-secondary",
-  full: "border-[rgba(96,165,250,0.25)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
-  drill: "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)]",
-  stage: "border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] text-[var(--status-warning-text)]",
-  live: "border-[rgba(239,68,68,0.28)] bg-[rgba(239,68,68,0.08)] text-[var(--status-critical-text)]",
+  full: "border-[var(--accent-border)] bg-[var(--accent-subtle)] text-accent-text",
+  drill: "border-[var(--status-healthy-border)] bg-[var(--status-healthy-bg)] text-[var(--status-healthy-text)]",
+  stage: "border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning-text)]",
+  live: "border-[var(--status-critical-border)] bg-[var(--status-critical-bg)] text-[var(--status-critical-text)]",
   manifest: "border-hairline bg-subtle text-ink-secondary",
-  override: "border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
+  override: "border-[var(--accent-border)] bg-[var(--accent-subtle)] text-accent-text",
   default: "border-hairline bg-canvas text-ink-muted",
 };
 
@@ -97,6 +97,7 @@ export function StateBadge({ value }: { value: string }) {
   const tone: DotTone = STATUS_DOT_TONE[key] ?? "neutral";
   return (
     <span
+      data-tone={tone}
       className={`inline-flex items-center gap-1.5 rounded-md border border-hairline bg-subtle px-2 py-0.5 text-[11px] font-medium capitalize leading-4 tracking-tight ${STATUS_TEXT_CLASS[tone]}`}
     >
       <span
