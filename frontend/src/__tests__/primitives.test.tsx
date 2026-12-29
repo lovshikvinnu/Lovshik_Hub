@@ -155,24 +155,63 @@ describe("P1 Shared UI Primitives", () => {
     expect(screen.getByText("https://example.invalid/repo.git")).toHaveClass("font-mono");
   });
 
-  it("MetricBar exposes progressbar ARIA attributes and threshold tones", () => {
+  it("MetricBar exposes progressbar ARIA attributes, clamps out-of-range values, and handles invalid inputs", () => {
+    expect(resolveThresholdTone(null)).toBe("healthy");
+    expect(resolveThresholdTone(Number.NaN)).toBe("healthy");
     expect(resolveThresholdTone(50)).toBe("healthy");
+    expect(resolveThresholdTone(84.9)).toBe("healthy");
     expect(resolveThresholdTone(85)).toBe("warning");
+    expect(resolveThresholdTone(94.9)).toBe("warning");
     expect(resolveThresholdTone(95)).toBe("critical");
 
     const { rerender } = render(
       <MetricBar value={40} max={100} label="RAM usage" testId="bar" />,
     );
     const progress = screen.getByRole("progressbar", { name: "RAM usage" });
+    expect(progress).toHaveAttribute("aria-valuemin", "0");
+    expect(progress).toHaveAttribute("aria-valuemax", "100");
     expect(progress).toHaveAttribute("aria-valuenow", "40");
     expect(screen.getByTestId("bar")).toHaveAttribute("data-tone", "healthy");
 
-    rerender(<MetricBar value={90} max={100} label="RAM usage" testId="bar" />);
+    // Exact boundary values: 0, 85, 95, 100
+    rerender(<MetricBar value={0} max={100} label="RAM usage" testId="bar" />);
+    expect(progress).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByTestId("bar")).toHaveAttribute("data-tone", "healthy");
+    expect(screen.getByTestId("bar")).toHaveStyle({ width: "0%" });
+
+    rerender(<MetricBar value={85} max={100} label="RAM usage" testId="bar" />);
+    expect(progress).toHaveAttribute("aria-valuenow", "85");
     expect(screen.getByTestId("bar")).toHaveAttribute("data-tone", "warning");
 
+    rerender(<MetricBar value={95} max={100} label="RAM usage" testId="bar" />);
+    expect(progress).toHaveAttribute("aria-valuenow", "95");
+    expect(screen.getByTestId("bar")).toHaveAttribute("data-tone", "critical");
+
+    // Over-max clamping: aria-valuenow clamped to max (100), width clamped to 100%
     rerender(<MetricBar value={140} max={100} label="RAM usage" testId="bar" />);
+    expect(progress).toHaveAttribute("aria-valuenow", "100");
     expect(screen.getByTestId("bar")).toHaveAttribute("data-tone", "critical");
     expect(screen.getByTestId("bar")).toHaveStyle({ width: "100%" });
+
+    // Negative clamping: aria-valuenow clamped to 0, width clamped to 0%
+    rerender(<MetricBar value={-15} max={100} label="RAM usage" testId="bar" />);
+    expect(progress).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByTestId("bar")).toHaveAttribute("data-tone", "healthy");
+    expect(screen.getByTestId("bar")).toHaveStyle({ width: "0%" });
+
+    // Missing / non-finite values omit aria-valuenow cleanly instead of reporting 0
+    for (const invalid of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+      rerender(<MetricBar value={invalid} max={100} label="RAM usage" testId="bar" />);
+      expect(progress).not.toHaveAttribute("aria-valuenow");
+      expect(screen.getByTestId("bar")).toHaveAttribute("data-tone", "healthy");
+      expect(screen.getByTestId("bar")).toHaveStyle({ width: "0%" });
+    }
+
+    // Invalid max falls back to 100; explicit tone override wins
+    rerender(<MetricBar value={98} max={0} tone="accent" label="RAM usage" testId="bar" />);
+    expect(progress).toHaveAttribute("aria-valuemax", "100");
+    expect(progress).toHaveAttribute("aria-valuenow", "98");
+    expect(screen.getByTestId("bar")).toHaveAttribute("data-tone", "accent");
   });
 
   it("CopyButton handles clipboard success and unavailable fallback cleanly", async () => {

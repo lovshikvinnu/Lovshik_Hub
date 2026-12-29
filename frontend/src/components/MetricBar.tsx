@@ -39,10 +39,15 @@ export function MetricBar({
   testId?: string;
 }) {
   const safeMax = Number.isFinite(max) && max > 0 ? max : 100;
-  const numericValue =
-    value !== null && value !== undefined && Number.isFinite(value) ? value : 0;
+  const hasNumericValue =
+    value !== null && value !== undefined && Number.isFinite(value);
+  const numericValue = hasNumericValue ? value : 0;
+  const clampedValue = Math.max(0, Math.min(safeMax, numericValue));
   const rawPercent = (numericValue / safeMax) * 100;
   const clampedPercent = Math.max(0, Math.min(100, rawPercent));
+  const ariaValueNow = hasNumericValue
+    ? Math.max(0, Math.min(safeMax, Math.round(clampedValue * 10) / 10))
+    : undefined;
   const resolvedTone: MetricBarTone =
     tone ?? resolveThresholdTone(rawPercent, warningAt, criticalAt);
 
@@ -52,7 +57,7 @@ export function MetricBar({
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={safeMax}
-      aria-valuenow={Math.round(numericValue * 10) / 10}
+      aria-valuenow={ariaValueNow}
       className="h-1 w-full overflow-hidden rounded-full bg-hairline"
     >
       <div
