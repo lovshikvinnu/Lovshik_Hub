@@ -313,4 +313,35 @@ describe("Lovshik Hub frontend M3-T3", () => {
     );
     await expect(apiFetch("/api/v1/apps")).rejects.toBeInstanceOf(HubProblemError);
   });
+
+  it("opens AppShell mobile navigation drawer, closes on Escape, and restores focus", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url.startsWith("/api/v1/apps?")) {
+        return jsonResponse({
+          items: [],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/apps"]);
+    expect(await screen.findByText("No applications registered")).toBeInTheDocument();
+
+    const opener = screen.getByRole("button", { name: "Open navigation" });
+    await user.click(opener);
+
+    const drawer = await screen.findByRole("dialog", { name: "Navigation menu" });
+    expect(drawer).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Navigation menu" })).not.toBeInTheDocument();
+    });
+    expect(opener).toHaveFocus();
+  });
 });

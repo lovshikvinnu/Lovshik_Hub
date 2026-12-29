@@ -80,8 +80,11 @@ export function PortsTab({ app }: { app: AppDetail }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start gap-2.5 rounded-lg border border-sky-500/30 bg-sky-950/30 p-3 text-xs text-sky-200">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+      <div className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-info)] bg-subtle px-3.5 py-2.5 text-xs text-ink-secondary">
+        <ShieldAlert
+          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-info)]"
+          strokeWidth={1.75}
+        />
         <p>
           Host port publishing requires explicit Tier-2 approval. Changes take effect on the next
           deploy or restart (no automatic redeploy).
@@ -92,51 +95,51 @@ export function PortsTab({ app }: { app: AppDetail }) {
       {error != null && !editing && <ProblemAlert error={error} />}
 
       {portsQuery.isLoading ? (
-        <div className="py-12 text-center text-sm text-slate-400">Loading declared ports…</div>
+        <div className="py-12 text-center text-xs text-ink-secondary">Loading declared ports…</div>
       ) : ports.length === 0 ? (
         <EmptyState
-          icon={<Network className="h-5 w-5" />}
+          icon={<Network className="h-5 w-5" strokeWidth={1.5} />}
           title="No ports declared"
           description="This application does not declare any runtime.ports entries in hub-app.yaml."
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
+        <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
+              <thead className="border-b border-hairline bg-subtle">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Port</th>
-                  <th className="px-4 py-3 font-medium">Service</th>
-                  <th className="px-4 py-3 font-medium">Container</th>
-                  <th className="px-4 py-3 font-medium">Requested</th>
-                  <th className="px-4 py-3 font-medium">Approved Binding</th>
-                  <th className="px-4 py-3 font-medium">Scope</th>
-                  <th className="px-4 py-3 text-right font-medium">Actions</th>
+                  <th className="ui-th">Port</th>
+                  <th className="ui-th">Service</th>
+                  <th className="ui-th">Container</th>
+                  <th className="ui-th">Requested</th>
+                  <th className="ui-th">Approved Binding</th>
+                  <th className="ui-th">Scope</th>
+                  <th className="ui-th text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-hairline">
                 {ports.map((p) => (
-                  <tr key={p.port_name}>
-                    <td className="px-4 py-3 font-mono text-slate-100">{p.port_name}</td>
-                    <td className="px-4 py-3 font-mono text-slate-300">{p.service}</td>
-                    <td className="px-4 py-3 font-mono text-slate-300 tabular-nums">
+                  <tr key={p.port_name} className="hover:bg-subtle">
+                    <td className="ui-td ui-mono-id text-ink">{p.port_name}</td>
+                    <td className="ui-td ui-mono-id text-ink-secondary">{p.service}</td>
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {p.container_port}/{p.protocol}
                     </td>
-                    <td className="px-4 py-3 text-slate-400">
+                    <td className="ui-td text-ink-secondary">
                       {p.host_expose_requested ? "Yes" : "No"}
                     </td>
-                    <td className="px-4 py-3 font-mono text-emerald-300 tabular-nums">
+                    <td className="ui-td ui-mono-id text-[var(--status-healthy-text)]">
                       {p.approval ? `${p.approval.host_bind_ip}:${p.approval.host_port}` : "—"}
                     </td>
-                    <td className="px-4 py-3 text-slate-300">
+                    <td className="ui-td text-ink-secondary">
                       {p.approval ? p.approval.bind_scope : "—"}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="ui-td text-right">
                       <div className="inline-flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => openApprove(p)}
-                          className="rounded border border-sky-500/40 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-900/30"
+                          className="ui-btn-secondary py-1 text-[11px]"
                         >
                           {p.approval ? "Edit" : "Approve"}
                         </button>
@@ -144,7 +147,7 @@ export function PortsTab({ app }: { app: AppDetail }) {
                           <button
                             type="button"
                             onClick={() => setRevoking(p)}
-                            className="rounded border border-rose-500/40 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-900/30"
+                            className="ui-btn-danger py-1 text-[11px]"
                           >
                             Revoke
                           </button>
@@ -173,7 +176,7 @@ export function PortsTab({ app }: { app: AppDetail }) {
           {error != null && <ProblemAlert error={error} />}
 
           <div>
-            <label htmlFor="port-host-port" className="mb-1 block font-medium text-slate-300">
+            <label htmlFor="port-host-port" className="ui-label">
               Host port (1–65535; ports 22, 80, 443 reserved)
             </label>
             <input
@@ -184,12 +187,12 @@ export function PortsTab({ app }: { app: AppDetail }) {
               required
               value={hostPort}
               onChange={(ev) => setHostPort(ev.target.value)}
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-slate-100 tabular-nums"
+              className="ui-input py-1.5 font-mono text-xs tabular-nums"
             />
           </div>
 
           <div>
-            <label htmlFor="port-bind-scope" className="mb-1 block font-medium text-slate-300">
+            <label htmlFor="port-bind-scope" className="ui-label">
               Bind scope
             </label>
             <select
@@ -200,7 +203,7 @@ export function PortsTab({ app }: { app: AppDetail }) {
                 setBindScope(next);
                 setHostBindIp(SCOPE_DEFAULTS[next]);
               }}
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+              className="ui-input py-1.5 text-xs"
             >
               <option value="loopback">loopback (127.0.0.1 / ::1)</option>
               <option value="lan">lan (RFC 1918 / IPv6 ULA)</option>
@@ -210,7 +213,7 @@ export function PortsTab({ app }: { app: AppDetail }) {
           </div>
 
           <div>
-            <label htmlFor="port-bind-ip" className="mb-1 block font-medium text-slate-300">
+            <label htmlFor="port-bind-ip" className="ui-label">
               Host bind IP
             </label>
             <input
@@ -219,12 +222,12 @@ export function PortsTab({ app }: { app: AppDetail }) {
               required
               value={hostBindIp}
               onChange={(ev) => setHostBindIp(ev.target.value)}
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-slate-100"
+              className="ui-input py-1.5 font-mono text-xs"
             />
           </div>
 
           <div>
-            <label htmlFor="port-reason" className="mb-1 block font-medium text-slate-300">
+            <label htmlFor="port-reason" className="ui-label">
               Reason (required)
             </label>
             <input
@@ -234,23 +237,15 @@ export function PortsTab({ app }: { app: AppDetail }) {
               value={reason}
               onChange={(ev) => setReason(ev.target.value)}
               placeholder="Local debug metrics port"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+              className="ui-input py-1.5 text-xs"
             />
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-slate-800 pt-3">
-            <button
-              type="button"
-              onClick={() => setEditing(null)}
-              className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800"
-            >
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <button type="button" onClick={() => setEditing(null)} className="ui-btn-secondary">
               Cancel
             </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-md bg-sky-500 px-4 py-1.5 font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-50"
-            >
+            <button type="submit" disabled={submitting} className="ui-btn-primary">
               {submitting ? "Saving…" : "Save approval"}
             </button>
           </div>
@@ -262,23 +257,19 @@ export function PortsTab({ app }: { app: AppDetail }) {
         onClose={() => setRevoking(null)}
         title={revoking ? `Revoke port ${revoking.port_name}?` : "Revoke port?"}
       >
-        <p className="text-xs text-slate-300">
+        <p className="text-xs leading-relaxed text-ink-secondary">
           Revoking this approval prevents the host port from being published on the next deploy or
           restart.
         </p>
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setRevoking(null)}
-            className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-          >
+        <div className="mt-5 flex justify-end gap-2 border-t border-hairline pt-3.5">
+          <button type="button" onClick={() => setRevoking(null)} className="ui-btn-secondary">
             Cancel
           </button>
           <button
             type="button"
             disabled={submitting}
             onClick={() => void handleRevoke()}
-            className="rounded-md bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+            className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-50"
           >
             Confirm revoke
           </button>

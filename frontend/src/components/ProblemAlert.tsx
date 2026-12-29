@@ -18,24 +18,34 @@ export function ProblemAlert({
   return (
     <div
       role="alert"
-      className="rounded-lg border border-rose-500/40 bg-rose-950/40 p-3.5 text-sm text-rose-100"
+      className="rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle px-3.5 py-3 text-xs text-ink"
     >
       <div className="flex items-start gap-2.5">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="font-medium text-rose-200">{title}</div>
-          <p className="text-rose-100/90">{detail}</p>
+        <AlertTriangle
+          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-critical)]"
+          strokeWidth={1.75}
+        />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="font-mono text-[11px] font-medium text-[var(--status-critical-text)] tabular-nums">
+            {title}
+          </div>
+          <p className="text-xs leading-relaxed text-ink-secondary">{detail}</p>
           {fieldErrors.length > 0 && (
-            <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-rose-200/90">
+            <ul className="mt-1.5 space-y-1 border-t border-hairline pt-2 text-[11px] text-ink-secondary">
               {fieldErrors.map((err, idx) => (
-                <li key={`${err.field}-${idx}`}>
-                  <span className="font-mono">{err.field}</span>: {err.issue}
+                <li key={`${err.field}-${idx}`} className="flex gap-1.5">
+                  <span className="text-ink-muted" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>
+                    <span className="font-mono text-ink">{err.field}</span>: {err.issue}
+                  </span>
                 </li>
               ))}
             </ul>
           )}
           {requestId && (
-            <div className="pt-1 font-mono text-[11px] text-rose-300/80">
+            <div className="pt-1 font-mono text-[11px] text-ink-muted tabular-nums">
               Request ID: {requestId}
             </div>
           )}

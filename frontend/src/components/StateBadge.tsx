@@ -1,54 +1,108 @@
-const BADGE_STYLES: Record<string, string> = {
-  running_healthy: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  running: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  synced: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  succeeded: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  success: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  deploying: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  queued: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  degraded: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  pending: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  unknown: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  failed: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  failure: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  error: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  denied: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  stopped: "bg-slate-700/40 text-slate-300 border-slate-600/50",
-  registered: "bg-slate-700/40 text-slate-300 border-slate-600/50",
-  removed: "bg-slate-700/40 text-slate-400 border-slate-700",
-  unregistered: "bg-slate-800 text-slate-400 border-slate-700",
-  clamped: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  missing: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  override: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  manifest: "bg-slate-700/40 text-slate-300 border-slate-600/50",
-  default: "bg-slate-800 text-slate-400 border-slate-700",
-  rollback: "bg-violet-500/15 text-violet-300 border-violet-500/30",
-  healthy: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  unhealthy: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  starting: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  warning: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  critical: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  enforce: "bg-violet-500/15 text-violet-300 border-violet-500/30",
-  warn: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  oom: "bg-rose-500/20 text-rose-200 border-rose-500/40",
-  pruned: "bg-slate-700/40 text-slate-400 border-slate-600/50",
-  layer1: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  layer2: "bg-violet-500/15 text-violet-300 border-violet-500/30",
-  full: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
-  drill: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30",
-  stage: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  live: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  stale: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+type DotTone = "healthy" | "warning" | "critical" | "info" | "neutral";
+
+const STATUS_DOT_TONE: Record<string, DotTone> = {
+  running_healthy: "healthy",
+  running: "healthy",
+  synced: "healthy",
+  succeeded: "healthy",
+  success: "healthy",
+  healthy: "healthy",
+  deploying: "info",
+  queued: "info",
+  starting: "info",
+  rollback: "info",
+  enforce: "info",
+  degraded: "warning",
+  pending: "warning",
+  unknown: "warning",
+  clamped: "warning",
+  warning: "warning",
+  warn: "warning",
+  stale: "warning",
+  failed: "critical",
+  failure: "critical",
+  error: "critical",
+  denied: "critical",
+  missing: "critical",
+  unhealthy: "critical",
+  critical: "critical",
+  oom: "critical",
+  stopped: "neutral",
+  registered: "neutral",
+  removed: "neutral",
+  unregistered: "neutral",
+  pruned: "neutral",
+  disabled: "neutral",
+};
+
+const MICRO_TAGS = new Set([
+  "local",
+  "s3",
+  "layer1",
+  "layer2",
+  "full",
+  "drill",
+  "stage",
+  "live",
+  "manifest",
+  "override",
+  "default",
+]);
+
+const DOT_CLASS: Record<DotTone, string> = {
+  healthy: "bg-[var(--status-healthy)]",
+  warning: "bg-[var(--status-warning)]",
+  critical: "bg-[var(--status-critical)]",
+  info: "bg-[var(--status-info)]",
+  neutral: "bg-[var(--status-neutral)]",
+};
+
+const STATUS_TEXT_CLASS: Record<DotTone, string> = {
+  healthy: "text-ink",
+  warning: "text-[var(--status-warning-text)]",
+  critical: "text-[var(--status-critical-text)]",
+  info: "text-[#b6d3fb]",
+  neutral: "text-ink-secondary",
+};
+
+const MICRO_TAG_CLASS: Record<string, string> = {
+  local: "border-hairline bg-subtle text-ink-secondary",
+  s3: "border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
+  layer1: "border-hairline bg-subtle text-ink-secondary",
+  layer2: "border-hairline bg-subtle text-ink-secondary",
+  full: "border-[rgba(96,165,250,0.25)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
+  drill: "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)]",
+  stage: "border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] text-[var(--status-warning-text)]",
+  live: "border-[rgba(239,68,68,0.28)] bg-[rgba(239,68,68,0.08)] text-[var(--status-critical-text)]",
+  manifest: "border-hairline bg-subtle text-ink-secondary",
+  override: "border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
+  default: "border-hairline bg-canvas text-ink-muted",
 };
 
 export function StateBadge({ value }: { value: string }) {
   const key = value.toLowerCase();
-  const classes = BADGE_STYLES[key] ?? "bg-slate-800 text-slate-300 border-slate-700";
   const label = value.replace(/_/g, " ");
+
+  if (MICRO_TAGS.has(key)) {
+    const tagClasses = MICRO_TAG_CLASS[key] ?? "border-hairline bg-subtle text-ink-secondary";
+    return (
+      <span
+        className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tracking-tight ${tagClasses}`}
+      >
+        {label}
+      </span>
+    );
+  }
+
+  const tone: DotTone = STATUS_DOT_TONE[key] ?? "neutral";
   return (
     <span
-      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium capitalize tracking-tight ${classes}`}
+      className={`inline-flex items-center gap-1.5 rounded-md border border-hairline bg-subtle px-2 py-0.5 text-[11px] font-medium capitalize leading-4 tracking-tight ${STATUS_TEXT_CLASS[tone]}`}
     >
+      <span
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT_CLASS[tone]}`}
+        aria-hidden="true"
+      />
       {label}
     </span>
   );

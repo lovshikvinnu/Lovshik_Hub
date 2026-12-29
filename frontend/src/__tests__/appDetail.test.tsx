@@ -373,7 +373,7 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
     expect(routePut).toEqual({ enabled: true, subdomain: "akira-web" });
 
     // Switch to Ports tab
-    await user.click(screen.getByRole("button", { name: "Ports" }));
+    await user.click(screen.getByRole("tab", { name: "Ports" }));
     expect(await screen.findByText("metrics")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Approve" }));
     const hostPortInput = screen.getByLabelText(/Host port/i);
@@ -559,5 +559,74 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
 
     expect(lsSetSpy).not.toHaveBeenCalled();
     expect(ssSetSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders 9 accessible tabs with aria-selected and supports Arrow/Home/End keyboard navigation", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url === "/api/v1/apps/akira") return jsonResponse(APP_DETAIL);
+      if (url.startsWith("/api/v1/apps/akira/deployments?")) {
+        return jsonResponse({ items: [], pagination: { limit: 20, next_cursor: null, has_more: false } });
+      }
+      if (url === "/api/v1/apps/akira/runtime") {
+        return jsonResponse({
+          app_id: "akira",
+          desired_state: "running",
+          actual_state: "running_healthy",
+          deployment_id: null,
+          source_rev: null,
+          containers: [],
+        });
+      }
+      if (url === "/api/v1/apps/akira/metrics") {
+        return jsonResponse({ containers: [], warnings: [] });
+      }
+      if (url === "/api/v1/apps/akira/backup-hooks") {
+        return jsonResponse({
+          strategy: "none",
+          backup_volumes: [],
+          pre_backup_hook: null,
+          active_approval: null,
+          drift_detected: false,
+          hook_validation_error: null,
+        });
+      }
+      if (url.startsWith("/api/v1/backups?")) {
+        return jsonResponse({ items: [], pagination: { limit: 20, next_cursor: null, has_more: false } });
+      }
+      if (url.startsWith("/api/v1/backups/restores?")) {
+        return jsonResponse({ items: [], pagination: { limit: 20, next_cursor: null, has_more: false } });
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderAppDetail("/apps/akira");
+
+    const tablist = await screen.findByRole("tablist", { name: "Application sections" });
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs).toHaveLength(9);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[0]).toHaveTextContent("Overview");
+
+    tabs[0].focus();
+    await user.keyboard("{ArrowRight}");
+    expect(tabs[1]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[1]).toHaveFocus();
+    expect(await screen.findByText("No deployments yet")).toBeInTheDocument();
+
+    await user.keyboard("{End}");
+    expect(tabs[8]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[8]).toHaveTextContent("Backups");
+    expect(tabs[8]).toHaveFocus();
+
+    await user.keyboard("{Home}");
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[0]).toHaveFocus();
+
+    await user.keyboard("{ArrowLeft}");
+    expect(tabs[8]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[8]).toHaveFocus();
   });
 });

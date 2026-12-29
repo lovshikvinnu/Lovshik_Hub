@@ -6,6 +6,7 @@ import { routesApi } from "../api/endpoints";
 import type { RouteItem, RoutesSyncResponse } from "../api/types";
 import { CursorLoadMore } from "../components/CursorLoadMore";
 import { EmptyState } from "../components/EmptyState";
+import { PageHeader } from "../components/PageHeader";
 import { ProblemAlert } from "../components/ProblemAlert";
 import { StateBadge } from "../components/StateBadge";
 
@@ -50,28 +51,29 @@ export function RoutesPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">Ingress Routes</h1>
-          <p className="text-xs text-slate-400">
-            Authoritative Caddy reverse-proxy route records managed by Lovshik Hub.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void handleSync()}
-          disabled={syncing}
-          className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-          {syncing ? "Reconciling…" : "Reconcile Routes"}
-        </button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Ingress Routes"
+        description="Authoritative Caddy reverse-proxy route records managed by Lovshik Hub."
+        actions={
+          <button
+            type="button"
+            onClick={() => void handleSync()}
+            disabled={syncing}
+            className="ui-btn-secondary"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} strokeWidth={1.75} />
+            {syncing ? "Reconciling…" : "Reconcile Routes"}
+          </button>
+        }
+      />
 
       {syncError != null && <ProblemAlert error={syncError} />}
       {syncResult != null && (
-        <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-4 py-2.5 text-xs text-emerald-200 tabular-nums">
+        <div
+          role="status"
+          className="rounded-md border border-hairline border-l-2 border-l-[var(--status-healthy)] bg-subtle px-3.5 py-2.5 text-xs text-ink tabular-nums"
+        >
           Reconciliation complete: {syncResult.synced_count} synced, {syncResult.error_count} error
           {syncResult.error_count === 1 ? "" : "s"}.
         </div>
@@ -79,57 +81,60 @@ export function RoutesPage() {
       {query.error != null && <ProblemAlert error={query.error} />}
 
       {query.isLoading ? (
-        <div className="py-12 text-center text-sm text-slate-400">Loading routes…</div>
+        <div className="py-12 text-center text-xs text-ink-secondary">Loading routes…</div>
       ) : routes.length === 0 ? (
         <EmptyState
-          icon={<Globe className="h-5 w-5" />}
+          icon={<Globe className="h-5 w-5" strokeWidth={1.5} />}
           title="No ingress routes configured"
           description="Routes are created lazily when ingress is enabled for an application."
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
+        <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Hostname</th>
-                  <th className="px-4 py-3 font-medium">App</th>
-                  <th className="px-4 py-3 font-medium">Upstream</th>
-                  <th className="px-4 py-3 font-medium">Enabled</th>
-                  <th className="px-4 py-3 font-medium">Sync Status</th>
-                  <th className="px-4 py-3 font-medium">Last Synced</th>
-                  <th className="px-4 py-3 font-medium">Last Error</th>
+                  <th className="ui-th">Hostname</th>
+                  <th className="ui-th">App</th>
+                  <th className="ui-th">Upstream</th>
+                  <th className="ui-th">Enabled</th>
+                  <th className="ui-th">Sync Status</th>
+                  <th className="ui-th">Last Synced</th>
+                  <th className="ui-th">Last Error</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-hairline">
                 {routes.map((route) => (
-                  <tr key={route.id} className="transition hover:bg-slate-800/30">
-                    <td className="px-4 py-3 font-mono text-slate-100">{route.hostname}</td>
-                    <td className="px-4 py-3">
+                  <tr key={route.id} className="transition-colors hover:bg-subtle">
+                    <td className="ui-td ui-mono-id text-ink">{route.hostname}</td>
+                    <td className="ui-td">
                       <Link
                         to={`/apps/${encodeURIComponent(route.app_id)}`}
-                        className="font-mono text-sky-300 hover:text-sky-200"
+                        className="ui-mono-id text-[var(--status-info-text)] transition-colors hover:text-ink"
                       >
                         {route.app_id}
                       </Link>
                     </td>
-                    <td className="px-4 py-3 font-mono text-slate-300 tabular-nums">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {route.upstream_host}:{route.internal_port}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="ui-td">
                       {route.enabled ? (
-                        <span className="text-emerald-300">Yes</span>
+                        <span className="text-[var(--status-healthy-text)]">Yes</span>
                       ) : (
-                        <span className="text-slate-500">No</span>
+                        <span className="text-ink-muted">No</span>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="ui-td">
                       <StateBadge value={route.sync_status} />
                     </td>
-                    <td className="px-4 py-3 text-slate-400 tabular-nums">
+                    <td className="ui-td text-ink-secondary tabular-nums">
                       {formatTs(route.last_synced_at)}
                     </td>
-                    <td className="max-w-xs truncate px-4 py-3 text-rose-300/90" title={route.last_error ?? ""}>
+                    <td
+                      className="ui-td max-w-xs truncate text-[var(--status-critical-text)]"
+                      title={route.last_error ?? ""}
+                    >
                       {route.last_error ?? "—"}
                     </td>
                   </tr>
@@ -137,12 +142,14 @@ export function RoutesPage() {
               </tbody>
             </table>
           </div>
-          <CursorLoadMore
-            hasMore={Boolean(query.hasNextPage)}
-            loading={query.isFetchingNextPage}
-            onLoadMore={() => void query.fetchNextPage()}
-            loadedCount={routes.length}
-          />
+          <div className="border-t border-hairline">
+            <CursorLoadMore
+              hasMore={Boolean(query.hasNextPage)}
+              loading={query.isFetchingNextPage}
+              onLoadMore={() => void query.fetchNextPage()}
+              loadedCount={routes.length}
+            />
+          </div>
         </div>
       )}
     </div>

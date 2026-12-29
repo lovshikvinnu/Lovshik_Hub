@@ -11,7 +11,7 @@ export function CursorLoadMore({
 }) {
   if (!hasMore) {
     return (
-      <div className="py-3 text-center text-xs text-slate-500 tabular-nums">
+      <div className="py-3 text-center text-xs text-ink-muted tabular-nums">
         Showing all {loadedCount} loaded record{loadedCount === 1 ? "" : "s"}.
       </div>
     );
@@ -22,7 +22,7 @@ export function CursorLoadMore({
         type="button"
         onClick={onLoadMore}
         disabled={loading}
-        className="rounded-md border border-slate-700 bg-slate-900 px-4 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+        className="rounded-md border border-hairline bg-surface px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-strong hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-50 tabular-nums"
       >
         {loading ? "Loading…" : `Load more (${loadedCount} loaded)`}
       </button>

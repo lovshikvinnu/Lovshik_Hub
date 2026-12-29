@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
-import { Server } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
+import { BrandMark } from "../components/BrandMark";
 import { ProblemAlert } from "../components/ProblemAlert";
 
 export function LoginPage() {
@@ -34,15 +34,13 @@ export function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
-      <div className="w-full max-w-sm rounded-xl border border-slate-800 bg-slate-900 p-7 shadow-2xl">
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
-            <Server className="h-5 w-5" />
-          </div>
+    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-10">
+      <div className="ui-panel w-full max-w-[360px] p-6">
+        <div className="mb-6 flex items-center gap-2.5 border-b border-hairline pb-4">
+          <BrandMark className="h-[18px] w-[18px] text-ink-secondary" />
           <div>
-            <h1 className="text-lg font-semibold tracking-tight text-slate-100">Lovshik Hub</h1>
-            <p className="text-xs text-slate-400">Administrator sign-in</p>
+            <h1 className="text-sm font-semibold tracking-tight text-ink">Lovshik Hub</h1>
+            <p className="text-[11px] text-ink-muted">Administrator sign-in</p>
           </div>
         </div>
 
@@ -50,7 +48,7 @@ export function LoginPage() {
           {error != null && <ProblemAlert error={error} />}
 
           <div>
-            <label htmlFor="login-username" className="mb-1.5 block text-xs font-medium text-slate-300">
+            <label htmlFor="login-username" className="ui-label">
               Username
             </label>
             <input
@@ -60,13 +58,13 @@ export function LoginPage() {
               required
               value={username}
               onChange={(ev) => setUsername(ev.target.value)}
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              className="ui-input"
               placeholder="admin"
             />
           </div>
 
           <div>
-            <label htmlFor="login-password" className="mb-1.5 block text-xs font-medium text-slate-300">
+            <label htmlFor="login-password" className="ui-label">
               Password
             </label>
             <input
@@ -76,21 +74,21 @@ export function LoginPage() {
               required
               value={password}
               onChange={(ev) => setPassword(ev.target.value)}
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              className="ui-input"
             />
           </div>
 
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-md bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
+            className="ui-btn-primary w-full py-2 text-sm"
           >
             {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
 
-        <p className="mt-5 text-center text-[11px] text-slate-500">
-          Sessions use HttpOnly cookies with in-memory CSRF protection.
+        <p className="mt-5 border-t border-hairline pt-3.5 text-center text-[11px] text-ink-muted">
+          Private control plane · HttpOnly cookie session
         </p>
       </div>
     </div>

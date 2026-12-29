@@ -5,6 +5,7 @@ import { auditApi, type AuditFilters } from "../api/endpoints";
 import type { AuditEvent } from "../api/types";
 import { CursorLoadMore } from "../components/CursorLoadMore";
 import { EmptyState } from "../components/EmptyState";
+import { PageHeader } from "../components/PageHeader";
 import { ProblemAlert } from "../components/ProblemAlert";
 import { StateBadge } from "../components/StateBadge";
 
@@ -59,17 +60,15 @@ export function AuditLogsPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-100">Audit Logs</h1>
-        <p className="text-xs text-slate-400">
-          Append-only, sanitized security and lifecycle event history.
-        </p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Audit Logs"
+        description="Append-only, sanitized security and lifecycle event history."
+      />
 
       <form
         onSubmit={handleApply}
-        className="grid grid-cols-1 gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:grid-cols-2 lg:grid-cols-5"
+        className="ui-panel grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 lg:grid-cols-5"
       >
         <input
           type="text"
@@ -77,7 +76,7 @@ export function AuditLogsPage() {
           placeholder="action (exact)"
           value={draft.action ?? ""}
           onChange={(ev) => setDraft((prev) => ({ ...prev, action: ev.target.value }))}
-          className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500"
+          className="ui-input py-1.5 font-mono text-xs"
         />
         <input
           type="text"
@@ -85,7 +84,7 @@ export function AuditLogsPage() {
           placeholder="target_type (exact)"
           value={draft.target_type ?? ""}
           onChange={(ev) => setDraft((prev) => ({ ...prev, target_type: ev.target.value }))}
-          className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500"
+          className="ui-input py-1.5 font-mono text-xs"
         />
         <input
           type="text"
@@ -93,13 +92,13 @@ export function AuditLogsPage() {
           placeholder="target_id (exact)"
           value={draft.target_id ?? ""}
           onChange={(ev) => setDraft((prev) => ({ ...prev, target_id: ev.target.value }))}
-          className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500"
+          className="ui-input py-1.5 font-mono text-xs"
         />
         <select
           aria-label="Filter outcome"
           value={draft.outcome ?? ""}
           onChange={(ev) => setDraft((prev) => ({ ...prev, outcome: ev.target.value }))}
-          className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200"
+          className="ui-input py-1.5 text-xs"
         >
           <option value="">All outcomes</option>
           <option value="success">success</option>
@@ -107,17 +106,10 @@ export function AuditLogsPage() {
           <option value="denied">denied</option>
         </select>
         <div className="flex items-center gap-2">
-          <button
-            type="submit"
-            className="flex-1 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-sky-400"
-          >
+          <button type="submit" className="ui-btn-primary flex-1">
             Apply
           </button>
-          <button
-            type="button"
-            onClick={handleReset}
-            className="rounded-md border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
-          >
+          <button type="button" onClick={handleReset} className="ui-btn-secondary">
             Reset
           </button>
         </div>
@@ -126,73 +118,80 @@ export function AuditLogsPage() {
       {query.error != null && <ProblemAlert error={query.error} />}
 
       {query.isLoading ? (
-        <div className="py-12 text-center text-sm text-slate-400">Loading audit events…</div>
+        <div className="py-12 text-center text-xs text-ink-secondary">Loading audit events…</div>
       ) : events.length === 0 ? (
         <EmptyState
-          icon={<FileText className="h-5 w-5" />}
+          icon={<FileText className="h-5 w-5" strokeWidth={1.5} />}
           title="No audit events found"
           description="Try clearing or adjusting your exact-match filters."
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
+        <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <th className="w-8 px-3 py-3" />
-                  <th className="px-4 py-3 font-medium">Timestamp</th>
-                  <th className="px-4 py-3 font-medium">Action</th>
-                  <th className="px-4 py-3 font-medium">Target</th>
-                  <th className="px-4 py-3 font-medium">Actor</th>
-                  <th className="px-4 py-3 font-medium">Outcome</th>
+                  <th className="w-8 px-3 py-2.5" />
+                  <th className="ui-th">Timestamp</th>
+                  <th className="ui-th">Action</th>
+                  <th className="ui-th">Target</th>
+                  <th className="ui-th">Actor</th>
+                  <th className="ui-th">Outcome</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-hairline">
                 {events.map((event) => {
                   const isExpanded = expandedId === event.id;
                   return (
                     <Fragment key={event.id}>
                       <tr
-                        className="cursor-pointer transition hover:bg-slate-800/30"
+                        className="cursor-pointer transition-colors hover:bg-subtle"
                         onClick={() => setExpandedId(isExpanded ? null : event.id)}
                       >
-                        <td className="px-3 py-3 text-slate-500">
+                        <td className="px-3 py-2.5 text-ink-muted">
                           <button
                             type="button"
                             aria-label={isExpanded ? "Collapse details" : "Expand details"}
-                            className="rounded p-0.5 hover:bg-slate-700"
+                            className="rounded p-0.5 hover:bg-elevated hover:text-ink"
                           >
                             {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5" />
+                              <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} />
                             ) : (
-                              <ChevronRight className="h-3.5 w-3.5" />
+                              <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
                             )}
                           </button>
                         </td>
-                        <td className="px-4 py-3 text-slate-400 tabular-nums">
+                        <td className="ui-td text-ink-secondary tabular-nums">
                           {formatTs(event.created_at)}
                         </td>
-                        <td className="px-4 py-3 font-mono text-slate-100">{event.action}</td>
-                        <td className="px-4 py-3 font-mono text-slate-300">
+                        <td className="ui-td ui-mono-id text-ink">{event.action}</td>
+                        <td className="ui-td ui-mono-id text-ink-secondary">
                           {event.target_type}:{event.target_id}
                         </td>
-                        <td className="px-4 py-3 text-slate-300">
+                        <td className="ui-td text-ink-secondary">
                           {event.actor_type}
-                          {event.actor_id ? ` (${event.actor_id.slice(0, 8)})` : ""}
+                          {event.actor_id ? (
+                            <span className="font-mono text-ink-muted">
+                              {" "}
+                              ({event.actor_id.slice(0, 8)})
+                            </span>
+                          ) : (
+                            ""
+                          )}
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="ui-td">
                           <StateBadge value={event.outcome} />
                         </td>
                       </tr>
                       {isExpanded && (
-                        <tr key={`${event.id}-details`} className="bg-slate-950/70">
-                          <td colSpan={6} className="px-6 py-4">
-                            <div className="mb-2 flex flex-wrap gap-4 font-mono text-[11px] text-slate-400">
+                        <tr key={`${event.id}-details`} className="bg-canvas">
+                          <td colSpan={6} className="border-t border-hairline px-6 py-4">
+                            <div className="mb-2 flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-ink-muted tabular-nums">
                               <span>Event ID: {event.id}</span>
                               <span>Request ID: {event.request_id ?? "—"}</span>
                               <span>Source IP: {event.source_ip ?? "—"}</span>
                             </div>
-                            <pre className="overflow-x-auto rounded-md border border-slate-800 bg-slate-900 p-3 font-mono text-[11px] text-slate-200">
+                            <pre className="overflow-x-auto rounded-md border border-hairline bg-surface p-3 font-mono text-[11px] leading-relaxed text-ink">
                               {JSON.stringify(event.details, null, 2)}
                             </pre>
                           </td>
@@ -204,12 +203,14 @@ export function AuditLogsPage() {
               </tbody>
             </table>
           </div>
-          <CursorLoadMore
-            hasMore={Boolean(query.hasNextPage)}
-            loading={query.isFetchingNextPage}
-            onLoadMore={() => void query.fetchNextPage()}
-            loadedCount={events.length}
-          />
+          <div className="border-t border-hairline">
+            <CursorLoadMore
+              hasMore={Boolean(query.hasNextPage)}
+              loading={query.isFetchingNextPage}
+              onLoadMore={() => void query.fetchNextPage()}
+              loadedCount={events.length}
+            />
+          </div>
         </div>
       )}
     </div>

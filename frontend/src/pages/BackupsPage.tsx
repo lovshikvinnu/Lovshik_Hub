@@ -3,12 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Archive,
-  CalendarClock,
   CheckCircle2,
   CloudUpload,
   DatabaseBackup,
   RefreshCw,
-  RotateCcw,
   ServerOff,
   ShieldCheck,
   Trash2,
@@ -21,6 +19,7 @@ import type {
 } from "../api/types";
 import { CursorLoadMore } from "../components/CursorLoadMore";
 import { Modal } from "../components/Modal";
+import { PageHeader } from "../components/PageHeader";
 import { ProblemAlert } from "../components/ProblemAlert";
 import { StateBadge } from "../components/StateBadge";
 
@@ -502,35 +501,40 @@ export function BackupsPage() {
       restoreReason.trim().length > 0);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">Backups &amp; Recovery</h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Restic local repository status, Layer 1 control-plane snapshots, Layer 2 volume backups, drills, and schedules.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => invalidateAll()}
-          className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${statusQuery.isFetching ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Backups & Recovery"
+        description="Restic local repository status, Layer 1 control-plane snapshots, Layer 2 volume backups, drills, and schedules."
+        actions={
+          <button
+            type="button"
+            onClick={() => invalidateAll()}
+            className="ui-btn-secondary"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${statusQuery.isFetching ? "animate-spin" : ""}`}
+              strokeWidth={1.75}
+            />
+            Refresh
+          </button>
+        }
+      />
 
       {actionError != null && <ProblemAlert error={actionError} />}
       {notice && (
         <div
           role="status"
-          className="flex items-center justify-between rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-4 py-2 text-xs text-emerald-200"
+          className="flex items-center justify-between rounded-md border border-hairline border-l-2 border-l-[var(--status-healthy)] bg-subtle px-3.5 py-2 text-xs text-ink"
         >
           <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-healthy)]" strokeWidth={2} />
             {notice}
           </span>
-          <button type="button" onClick={() => setNotice(null)} className="opacity-70 hover:opacity-100">
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-ink-muted transition-colors hover:text-ink"
+          >
             Dismiss
           </button>
         </div>
@@ -539,270 +543,291 @@ export function BackupsPage() {
       {st && !st.agent_reachable && (
         <div
           role="alert"
-          className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-950/30 p-4 text-xs text-amber-200"
+          className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle px-3.5 py-3 text-xs text-ink"
         >
-          <ServerOff className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+          <ServerOff
+            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-warning)]"
+            strokeWidth={1.75}
+          />
           <div>
-            <div className="font-semibold">Execution agent unreachable</div>
-            <p className="mt-1 text-amber-200/80">
-              Execution agent is unreachable. Repository status and backup actions are paused. Cached SQLite history remains visible below.
+            <div className="font-medium text-[var(--status-warning-text)]">Execution agent unreachable</div>
+            <p className="mt-0.5 text-ink-secondary">
+              Execution agent is unreachable. Repository status and backup actions are paused.
+              Cached SQLite history remains visible below.
             </p>
           </div>
         </div>
       )}
 
+      {/* Unified Local Primary + Offsite S3 Hairline Band */}
       {st && (
-        <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Archive className="h-4 w-4 text-sky-400" />
-              <span className="text-sm font-semibold text-slate-100">Repository Health</span>
-              <StateBadge value={st.backend} />
-              <StateBadge value={st.repo_initialized ? "healthy" : "pending"} />
-              {st.repo_busy && <StateBadge value="running" />}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+        <div className="ui-panel grid divide-y divide-hairline overflow-hidden text-xs lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+          {/* Local Primary Repository */}
+          <section className="flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs font-semibold text-ink">Repository Health</h2>
+                <StateBadge value={st.backend} />
+                <StateBadge value={st.repo_initialized ? "healthy" : "pending"} />
+                {st.repo_busy && <StateBadge value="running" />}
+              </div>
               {canInitRepo && (
                 <button
                   type="button"
                   onClick={() => setInitModalOpen(true)}
-                  className="rounded-md bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+                  className="ui-btn-primary py-1 text-[11px]"
                 >
                   Initialize Repository
                 </button>
               )}
-              <button
-                type="button"
-                disabled={actionsDisabled || triggerMutation.isPending}
-                onClick={() => triggerMutation.mutate("layer1")}
-                className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
-              >
-                <DatabaseBackup className="h-3.5 w-3.5" />
-                Backup Layer 1
-              </button>
-              <button
-                type="button"
-                disabled={actionsDisabled || triggerMutation.isPending}
-                onClick={() => triggerMutation.mutate("full")}
-                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40"
-              >
-                <Archive className="h-3.5 w-3.5" />
-                Backup Full
-              </button>
-              <button
-                type="button"
-                disabled={actionsDisabled}
-                onClick={() => setCheckModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Check Integrity
-              </button>
-              <button
-                type="button"
-                disabled={actionsDisabled}
-                onClick={() => setPruneModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Retention / Prune
-              </button>
-            </div>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-[11px]">
-            <div>
-              <div className="text-slate-400">Restic Binary</div>
-              <div className="mt-0.5 font-mono text-slate-200">
-                {st.restic_available ? (
-                  st.restic_version ?? "available"
-                ) : (
-                  <span className="text-amber-300">
-                    Missing (see docs/runbooks/backup-and-dr.md)
-                  </span>
-                )}
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-400">Password Custody</div>
-              <div className="mt-0.5 font-mono">
-                {st.password_custody_ok ? (
-                  <span className="text-emerald-300">OK (0600)</span>
-                ) : (
-                  <span className="text-rose-300">{st.password_custody_error ?? "Unavailable"}</span>
-                )}
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-400">Free Disk Space</div>
-              <div className="mt-0.5 font-mono">
-                <span className={st.free_bytes_ok ? "text-slate-200" : "text-amber-300"}>
-                  {formatBytes(st.free_bytes)} {!st.free_bytes_ok && st.agent_reachable ? "(low)" : ""}
-                </span>
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-400">Scheduler / Counts</div>
-              <div className="mt-0.5 font-mono text-slate-200">
-                {st.scheduler_enabled ? "enabled" : "disabled"} • {st.total_succeeded} ok / {st.failed_24h} fail(24h)
-              </div>
-            </div>
-          </div>
-
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-[11px]">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-200">Last Check</span>
-                {st.check_running ? (
-                  <StateBadge value="running" />
-                ) : st.last_check_ok !== null ? (
-                  <StateBadge value={st.last_check_ok ? "succeeded" : "failed"} />
-                ) : (
-                  <span className="text-slate-500">Never</span>
-                )}
-              </div>
-              <div className="mt-1 font-mono text-slate-400">
-                {st.last_check_at ? new Date(st.last_check_at).toLocaleString() : "—"}
-                {st.last_check_subset ? ` • subset=${st.last_check_subset}` : ""}
-              </div>
-              {st.last_check_summary && (
-                <div className="mt-1 truncate font-mono text-slate-300">{st.last_check_summary}</div>
-              )}
             </div>
 
-            <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-[11px]">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-200">Last Prune</span>
-                {st.prune_running ? (
-                  <StateBadge value="running" />
-                ) : st.last_prune_ok !== null ? (
-                  <StateBadge value={st.last_prune_ok ? "succeeded" : "failed"} />
-                ) : (
-                  <span className="text-slate-500">Never</span>
-                )}
+            <div className="flex flex-1 flex-col gap-4 p-4">
+              <div className="grid gap-3 text-[11px] sm:grid-cols-2">
+                <div>
+                  <div className="text-ink-muted">Restic Binary</div>
+                  <div className="mt-0.5 font-mono text-ink tabular-nums">
+                    {st.restic_available ? (
+                      st.restic_version ?? "available"
+                    ) : (
+                      <span className="text-[var(--status-warning-text)]">
+                        Missing (see docs/runbooks/backup-and-dr.md)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Password Custody</div>
+                  <div className="mt-0.5 font-mono">
+                    {st.password_custody_ok ? (
+                      <span className="text-[var(--status-healthy-text)]">OK (0600)</span>
+                    ) : (
+                      <span className="text-[var(--status-critical-text)]">
+                        {st.password_custody_error ?? "Unavailable"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Free Disk Space</div>
+                  <div className="mt-0.5 font-mono tabular-nums">
+                    <span className={st.free_bytes_ok ? "text-ink" : "text-[var(--status-warning-text)]"}>
+                      {formatBytes(st.free_bytes)}{" "}
+                      {!st.free_bytes_ok && st.agent_reachable ? "(low)" : ""}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Scheduler / Counts</div>
+                  <div className="mt-0.5 font-mono text-ink tabular-nums">
+                    {st.scheduler_enabled ? "enabled" : "disabled"} · {st.total_succeeded} ok /{" "}
+                    {st.failed_24h} fail(24h)
+                  </div>
+                </div>
               </div>
-              <div className="mt-1 font-mono text-slate-400">
-                {st.last_prune_at ? new Date(st.last_prune_at).toLocaleString() : "—"}
-                {st.last_prune_dry_run !== null
-                  ? ` • ${st.last_prune_dry_run ? "dry-run" : "live"}`
-                  : ""}
-                {st.last_prune_kept_count !== null
-                  ? ` • kept=${st.last_prune_kept_count} removed=${st.last_prune_removed_count ?? 0}`
-                  : ""}
-              </div>
-              {st.last_prune_summary && (
-                <div className="mt-1 truncate font-mono text-slate-300">{st.last_prune_summary}</div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
-      {/* Offsite S3 Repository Status Card */}
-      {st && (
-        <div
-          data-testid="offsite-s3-card"
-          className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <CloudUpload className="h-4 w-4 text-sky-400" />
-              <span className="text-sm font-semibold text-slate-100">Offsite S3 Replication</span>
-              <StateBadge value="s3" />
-              {!offsiteEnabled ? (
-                <StateBadge value="disabled" />
-              ) : !offsiteCustodyOk ? (
-                <StateBadge value="failed" />
-              ) : offsiteInitialized ? (
-                <StateBadge value="healthy" />
-              ) : (
-                <StateBadge value="pending" />
-              )}
-              {offsiteSyncRunning && <StateBadge value="running" />}
+              <div className="grid gap-3 border-t border-hairline pt-3 text-[11px] sm:grid-cols-2">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-ink-muted">Last Check</span>
+                    {st.check_running ? (
+                      <StateBadge value="running" />
+                    ) : st.last_check_ok !== null ? (
+                      <StateBadge value={st.last_check_ok ? "succeeded" : "failed"} />
+                    ) : (
+                      <span className="text-ink-muted">Never</span>
+                    )}
+                  </div>
+                  <div className="mt-1 font-mono text-ink-secondary tabular-nums">
+                    {st.last_check_at ? new Date(st.last_check_at).toLocaleString() : "—"}
+                    {st.last_check_subset ? ` · subset=${st.last_check_subset}` : ""}
+                  </div>
+                  {st.last_check_summary && (
+                    <div className="mt-0.5 truncate font-mono text-ink-muted">
+                      {st.last_check_summary}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-ink-muted">Last Prune</span>
+                    {st.prune_running ? (
+                      <StateBadge value="running" />
+                    ) : st.last_prune_ok !== null ? (
+                      <StateBadge value={st.last_prune_ok ? "succeeded" : "failed"} />
+                    ) : (
+                      <span className="text-ink-muted">Never</span>
+                    )}
+                  </div>
+                  <div className="mt-1 font-mono text-ink-secondary tabular-nums">
+                    {st.last_prune_at ? new Date(st.last_prune_at).toLocaleString() : "—"}
+                    {st.last_prune_dry_run !== null
+                      ? ` · ${st.last_prune_dry_run ? "dry-run" : "live"}`
+                      : ""}
+                    {st.last_prune_kept_count !== null
+                      ? ` · kept=${st.last_prune_kept_count} removed=${st.last_prune_removed_count ?? 0}`
+                      : ""}
+                  </div>
+                  {st.last_prune_summary && (
+                    <div className="mt-0.5 truncate font-mono text-ink-muted">
+                      {st.last_prune_summary}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
+                <button
+                  type="button"
+                  disabled={actionsDisabled || triggerMutation.isPending}
+                  onClick={() => triggerMutation.mutate("layer1")}
+                  className="ui-btn-primary py-1 text-[11px]"
+                >
+                  <DatabaseBackup className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Backup Layer 1
+                </button>
+                <button
+                  type="button"
+                  disabled={actionsDisabled || triggerMutation.isPending}
+                  onClick={() => triggerMutation.mutate("full")}
+                  className="ui-btn-secondary py-1 text-[11px]"
+                >
+                  <Archive className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Backup Full
+                </button>
+                <button
+                  type="button"
+                  disabled={actionsDisabled}
+                  onClick={() => setCheckModalOpen(true)}
+                  className="ui-btn-secondary py-1 text-[11px]"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Check Integrity
+                </button>
+                <button
+                  type="button"
+                  disabled={actionsDisabled}
+                  onClick={() => setPruneModalOpen(true)}
+                  className="ui-btn-secondary py-1 text-[11px]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Retention / Prune
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+          </section>
+
+          {/* Offsite S3 Repository */}
+          <section data-testid="offsite-s3-card" className="flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs font-semibold text-ink">Offsite S3 Replication</h2>
+                <StateBadge value="s3" />
+                {!offsiteEnabled ? (
+                  <StateBadge value="disabled" />
+                ) : !offsiteCustodyOk ? (
+                  <StateBadge value="failed" />
+                ) : offsiteInitialized ? (
+                  <StateBadge value="healthy" />
+                ) : (
+                  <StateBadge value="pending" />
+                )}
+                {offsiteSyncRunning && <StateBadge value="running" />}
+              </div>
               {canInitOffsite && (
                 <button
                   type="button"
                   onClick={() => setOffsiteInitModalOpen(true)}
-                  className="rounded-md bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+                  className="ui-btn-primary py-1 text-[11px]"
                 >
                   Initialize Offsite S3
                 </button>
               )}
-              <button
-                type="button"
-                disabled={offsiteActionsDisabled || offsiteSyncMutation.isPending}
-                onClick={() => offsiteSyncMutation.mutate()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
-              >
-                <CloudUpload className="h-3.5 w-3.5" />
-                Sync Now
-              </button>
-              <button
-                type="button"
-                disabled={offsiteActionsDisabled || offsiteCheckMutation.isPending}
-                onClick={() => offsiteCheckMutation.mutate()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Check Offsite
-              </button>
             </div>
-          </div>
 
-          <div className="grid gap-3 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <div className="text-slate-400">Status</div>
-              <div className="mt-0.5 font-mono text-slate-200">
-                {!offsiteEnabled
-                  ? "Disabled"
-                  : !offsiteCustodyOk
-                    ? `Custody Error: ${offsiteCustodyError ?? "Unavailable"}`
-                    : offsiteInitialized
-                      ? "Initialized"
-                      : "Uninitialized"}
+            <div className="flex flex-1 flex-col gap-4 p-4">
+              <div className="grid gap-3 text-[11px] sm:grid-cols-2">
+                <div>
+                  <div className="text-ink-muted">Status</div>
+                  <div className="mt-0.5 font-mono text-ink">
+                    {!offsiteEnabled
+                      ? "Disabled"
+                      : !offsiteCustodyOk
+                        ? `Custody Error: ${offsiteCustodyError ?? "Unavailable"}`
+                        : offsiteInitialized
+                          ? "Initialized"
+                          : "Uninitialized"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Endpoint Host</div>
+                  <div className="mt-0.5 font-mono text-ink">{offsiteEndpointHost ?? "—"}</div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Credentials Custody</div>
+                  <div className="mt-0.5 font-mono">
+                    {!offsiteEnabled ? (
+                      <span className="text-ink-muted">—</span>
+                    ) : offsiteCustodyOk ? (
+                      <span className="text-[var(--status-healthy-text)]">Custody OK (0600)</span>
+                    ) : (
+                      <span className="text-[var(--status-critical-text)]">Custody Error</span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Last Offsite Sync</div>
+                  <div className="mt-0.5 font-mono text-ink tabular-nums">
+                    {offsiteLastSyncAt ? new Date(offsiteLastSyncAt).toLocaleString() : "Never"}
+                    {offsiteLastSyncOk !== null
+                      ? ` · copied=${offsiteLastCopied ?? 0} skipped=${offsiteLastSkipped ?? 0}`
+                      : ""}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
+                <button
+                  type="button"
+                  disabled={offsiteActionsDisabled || offsiteSyncMutation.isPending}
+                  onClick={() => offsiteSyncMutation.mutate()}
+                  className="ui-btn-secondary py-1 text-[11px]"
+                >
+                  <CloudUpload className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Sync Now
+                </button>
+                <button
+                  type="button"
+                  disabled={offsiteActionsDisabled || offsiteCheckMutation.isPending}
+                  onClick={() => offsiteCheckMutation.mutate()}
+                  className="ui-btn-secondary py-1 text-[11px]"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Check Offsite
+                </button>
               </div>
             </div>
-            <div>
-              <div className="text-slate-400">Endpoint Host</div>
-              <div className="mt-0.5 font-mono text-slate-200">{offsiteEndpointHost ?? "—"}</div>
-            </div>
-            <div>
-              <div className="text-slate-400">Credentials Custody</div>
-              <div className="mt-0.5 font-mono">
-                {!offsiteEnabled ? (
-                  <span className="text-slate-500">—</span>
-                ) : offsiteCustodyOk ? (
-                  <span className="text-emerald-300">Custody OK (0600)</span>
-                ) : (
-                  <span className="text-rose-300">Custody Error</span>
-                )}
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-400">Last Offsite Sync</div>
-              <div className="mt-0.5 font-mono text-slate-200">
-                {offsiteLastSyncAt ? new Date(offsiteLastSyncAt).toLocaleString() : "Never"}
-                {offsiteLastSyncOk !== null
-                  ? ` • copied=${offsiteLastCopied ?? 0} skipped=${offsiteLastSkipped ?? 0}`
-                  : ""}
-              </div>
-            </div>
-          </div>
+          </section>
         </div>
       )}
 
       {/* Backups History */}
-      <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-slate-100">Backup History</h2>
+      <section className="ui-panel overflow-hidden text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline bg-subtle px-4 py-2.5">
+          <div>
+            <h2 className="text-xs font-semibold text-ink">Backup History</h2>
+            <p className="mt-0.5 text-[11px] text-ink-muted">
+              Layer 1 control-plane live cutover runs offline via CLI after staging (never hot
+              online).
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
               aria-label="Filter by layer"
               value={layerFilter}
               onChange={(e) => setLayerFilter(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+              className="ui-input w-auto py-1 text-[11px]"
             >
               <option value="">All layers</option>
               <option value="layer1">layer1</option>
@@ -814,13 +839,13 @@ export function BackupsPage() {
               placeholder="app_id"
               value={appFilter}
               onChange={(e) => setAppFilter(e.target.value)}
-              className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+              className="ui-input w-28 py-1 font-mono text-[11px]"
             />
             <select
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+              className="ui-input w-auto py-1 text-[11px]"
             >
               <option value="">All statuses</option>
               <option value="queued">queued</option>
@@ -833,7 +858,7 @@ export function BackupsPage() {
               aria-label="Filter by trigger"
               value={triggerFilter}
               onChange={(e) => setTriggerFilter(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+              className="ui-input w-auto py-1 text-[11px]"
             >
               <option value="">All triggers</option>
               <option value="manual">manual</option>
@@ -844,7 +869,7 @@ export function BackupsPage() {
               aria-label="Filter by backend"
               value={backendFilter}
               onChange={(e) => setBackendFilter(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+              className="ui-input w-auto py-1 text-[11px]"
             >
               <option value="">All backends</option>
               <option value="local">local</option>
@@ -853,83 +878,79 @@ export function BackupsPage() {
           </div>
         </div>
 
-        <p className="text-[11px] text-slate-400">
-          Layer 1 control-plane live cutover runs offline via CLI after staging (never hot online).
-        </p>
-
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-[11px]">
-            <thead className="border-b border-slate-800 text-slate-400">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
-                <th className="py-2 pr-3">Created</th>
-                <th className="py-2 pr-3">Layer</th>
-                <th className="py-2 pr-3">App</th>
-                <th className="py-2 pr-3">Trigger</th>
-                <th className="py-2 pr-3">Status</th>
-                <th className="py-2 pr-3">Snapshot</th>
-                <th className="py-2 pr-3">Size / Files</th>
-                <th className="py-2 pr-3">Hook</th>
-                <th className="py-2 pr-3">Verified</th>
-                <th className="py-2">Actions</th>
+                <th className="ui-th">Created</th>
+                <th className="ui-th">Layer</th>
+                <th className="ui-th">App</th>
+                <th className="ui-th">Trigger</th>
+                <th className="ui-th">Status</th>
+                <th className="ui-th">Snapshot</th>
+                <th className="ui-th">Size / Files</th>
+                <th className="ui-th">Hook</th>
+                <th className="ui-th">Verified</th>
+                <th className="ui-th text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-hairline">
               {backups.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-6 text-center text-slate-500">
+                  <td colSpan={10} className="px-4 py-8 text-center text-ink-muted">
                     No backups recorded yet.
                   </td>
                 </tr>
               ) : (
                 backups.map((b) => (
-                  <tr key={b.id}>
-                    <td className="whitespace-nowrap py-2 pr-3 font-mono text-slate-300">
+                  <tr key={b.id} className="hover:bg-subtle">
+                    <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
                       {new Date(b.created_at).toLocaleString()}
                     </td>
-                    <td className="py-2 pr-3">
+                    <td className="ui-td">
                       <div className="flex flex-wrap items-center gap-1">
                         <StateBadge value={b.layer} />
                         <StateBadge value={b.repo_backend} />
                       </div>
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-200">{b.app_id ?? "hub"}</td>
-                    <td className="py-2 pr-3 text-slate-300">{b.trigger_type}</td>
-                    <td className="py-2 pr-3">
+                    <td className="ui-td ui-mono-id text-ink">{b.app_id ?? "hub"}</td>
+                    <td className="ui-td text-ink-secondary">{b.trigger_type}</td>
+                    <td className="ui-td">
                       <StateBadge value={b.status} />
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {b.restic_snapshot_id ? b.restic_snapshot_id.slice(0, 12) : "—"}
                     </td>
-                    <td className="whitespace-nowrap py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
                       {formatBytes(b.size_bytes)} / {b.files_count ?? "—"}
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {b.hook_executed ? `exit ${b.hook_exit_code ?? "?"}` : "—"}
                     </td>
-                    <td className="py-2 pr-3">
+                    <td className="ui-td">
                       <div className="flex flex-wrap gap-1">
                         {b.last_verified_at && (
-                          <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                          <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--status-healthy-text)]">
                             Repo Checked
                           </span>
                         )}
                         {b.restore_verified_at && (
-                          <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300">
+                          <span className="rounded border border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--status-info-text)]">
                             Restore Verified
                           </span>
                         )}
                         {!b.last_verified_at && !b.restore_verified_at && (
-                          <span className="text-slate-500">—</span>
+                          <span className="text-ink-muted">—</span>
                         )}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap py-2">
+                    <td className="ui-td whitespace-nowrap text-right">
                       {b.status === "succeeded" ? (
-                        <div className="flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => openRestoreModal(b, "drill")}
-                            className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-200 hover:bg-emerald-500/20"
+                            className="ui-btn-secondary py-1 text-[11px]"
                           >
                             Drill
                           </button>
@@ -937,7 +958,7 @@ export function BackupsPage() {
                             <button
                               type="button"
                               onClick={() => openRestoreModal(b, "stage")}
-                              className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-200 hover:bg-amber-500/20"
+                              className="ui-btn-secondary py-1 text-[11px] text-[var(--status-warning-text)]"
                             >
                               Stage
                             </button>
@@ -945,14 +966,14 @@ export function BackupsPage() {
                             <button
                               type="button"
                               onClick={() => openRestoreModal(b, "live")}
-                              className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-rose-200 hover:bg-rose-500/20"
+                              className="ui-btn-danger py-1 text-[11px]"
                             >
                               Live Restore
                             </button>
                           )}
                         </div>
                       ) : (
-                        <span className="text-slate-500">—</span>
+                        <span className="text-ink-muted">—</span>
                       )}
                     </td>
                   </tr>
@@ -961,37 +982,38 @@ export function BackupsPage() {
             </tbody>
           </table>
         </div>
-        <CursorLoadMore
-          hasMore={hasMoreBackups}
-          loading={loadingMoreBackups}
-          onLoadMore={() => void loadMoreBackups()}
-          loadedCount={backups.length}
-        />
+        <div className="border-t border-hairline">
+          <CursorLoadMore
+            hasMore={hasMoreBackups}
+            loading={loadingMoreBackups}
+            onLoadMore={() => void loadMoreBackups()}
+            loadedCount={backups.length}
+          />
+        </div>
       </section>
 
       {/* Restore Jobs */}
-      <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
-        <div className="flex items-center gap-2">
-          <RotateCcw className="h-4 w-4 text-sky-400" />
-          <h2 className="text-sm font-semibold text-slate-100">Restore Jobs</h2>
+      <section className="ui-panel overflow-hidden text-xs">
+        <div className="border-b border-hairline bg-subtle px-4 py-2.5">
+          <h2 className="text-xs font-semibold text-ink">Restore Jobs</h2>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-[11px]">
-            <thead className="border-b border-slate-800 text-slate-400">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
-                <th className="py-2 pr-3">Created</th>
-                <th className="py-2 pr-3">Mode</th>
-                <th className="py-2 pr-3">Layer / App</th>
-                <th className="py-2 pr-3">Backup</th>
-                <th className="py-2 pr-3">Safety</th>
-                <th className="py-2 pr-3">Status</th>
-                <th className="py-2">Verification / Details</th>
+                <th className="ui-th">Created</th>
+                <th className="ui-th">Mode</th>
+                <th className="ui-th">Layer / App</th>
+                <th className="ui-th">Backup</th>
+                <th className="ui-th">Safety</th>
+                <th className="ui-th">Status</th>
+                <th className="ui-th">Verification / Details</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-hairline">
               {restores.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-6 text-center text-slate-500">
+                  <td colSpan={7} className="px-4 py-8 text-center text-ink-muted">
                     No restore jobs yet.
                   </td>
                 </tr>
@@ -999,56 +1021,56 @@ export function BackupsPage() {
                 restores.map((r) => {
                   const v = r.verification ?? {};
                   return (
-                    <tr key={r.id}>
-                      <td className="whitespace-nowrap py-2 pr-3 font-mono text-slate-300">
+                    <tr key={r.id} className="hover:bg-subtle">
+                      <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
                         {new Date(r.created_at).toLocaleString()}
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className="ui-td">
                         <StateBadge value={r.mode} />
                       </td>
-                      <td className="py-2 pr-3 font-mono text-slate-300">
+                      <td className="ui-td ui-mono-id text-ink-secondary">
                         {r.target_layer} / {r.app_id ?? "hub"}
                       </td>
-                      <td className="py-2 pr-3 font-mono text-slate-300">{r.backup_id.slice(0, 8)}</td>
-                      <td className="py-2 pr-3 font-mono text-slate-300">
+                      <td className="ui-td ui-mono-id text-ink">{r.backup_id.slice(0, 8)}</td>
+                      <td className="ui-td ui-mono-id text-ink-secondary">
                         {r.safety_backup_id ? r.safety_backup_id.slice(0, 8) : "—"}
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className="ui-td">
                         <StateBadge value={r.status} />
                       </td>
-                      <td className="py-2 font-mono text-[10px] text-slate-300">
+                      <td className="ui-td font-mono text-[10px] text-ink-secondary">
                         {r.error_summary && (
-                          <div className="text-rose-300">{r.error_summary}</div>
+                          <div className="mb-1 text-[var(--status-critical-text)]">{r.error_summary}</div>
                         )}
-                        <div className="flex flex-wrap gap-1">
+                        <div className="flex flex-wrap gap-1 tabular-nums">
                           {typeof v.integrity_check === "string" && (
-                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[var(--status-healthy-text)]">
                               integrity={v.integrity_check}
                             </span>
                           )}
                           {v.manifest_valid === true && (
-                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[var(--status-healthy-text)]">
                               manifest=ok
                             </span>
                           )}
                           {v.tar_validated === true && (
-                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[var(--status-healthy-text)]">
                               tar=validated
                             </span>
                           )}
                           {typeof v.enc_yaml_count === "number" && (
-                            <span className="rounded bg-slate-800 px-1.5 py-0.5">
+                            <span className="rounded border border-hairline bg-canvas px-1.5 py-0.5 text-ink-secondary">
                               enc={v.enc_yaml_count}
                             </span>
                           )}
                           {typeof v.files_count === "number" && (
-                            <span className="rounded bg-slate-800 px-1.5 py-0.5">
+                            <span className="rounded border border-hairline bg-canvas px-1.5 py-0.5 text-ink-secondary">
                               files={v.files_count}
                             </span>
                           )}
                         </div>
                         {r.mode === "stage" && r.status === "succeeded" && (
-                          <div className="mt-1 rounded border border-amber-500/30 bg-amber-950/30 px-2 py-1 text-amber-200">
+                          <div className="mt-1.5 rounded border border-hairline border-l-2 border-l-[var(--status-warning)] bg-canvas px-2.5 py-1.5 text-[10px] text-[var(--status-warning-text)]">
                             {offlineCliCommand(r.id)}
                           </div>
                         )}
@@ -1060,105 +1082,104 @@ export function BackupsPage() {
             </tbody>
           </table>
         </div>
-        <CursorLoadMore
-          hasMore={hasMoreRestores}
-          loading={loadingMoreRestores}
-          onLoadMore={() => void loadMoreRestores()}
-          loadedCount={restores.length}
-        />
+        <div className="border-t border-hairline">
+          <CursorLoadMore
+            hasMore={hasMoreRestores}
+            loading={loadingMoreRestores}
+            onLoadMore={() => void loadMoreRestores()}
+            loadedCount={restores.length}
+          />
+        </div>
       </section>
 
       {/* Schedules */}
-      <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <CalendarClock className="h-4 w-4 text-sky-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Backup Schedules (UTC)</h2>
-          </div>
+      <section className="ui-panel overflow-hidden text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-2.5">
+          <h2 className="text-xs font-semibold text-ink">Backup Schedules (UTC)</h2>
           <button
             type="button"
             onClick={openCreateSchedule}
-            className="rounded-md bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+            className="ui-btn-primary py-1 text-[11px]"
           >
             New Schedule
           </button>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-[11px]">
-            <thead className="border-b border-slate-800 text-slate-400">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
-                <th className="py-2 pr-3">Name</th>
-                <th className="py-2 pr-3">Enabled</th>
-                <th className="py-2 pr-3">Scope</th>
-                <th className="py-2 pr-3">Cadence</th>
-                <th className="py-2 pr-3">Retention (L/D/W/M)</th>
-                <th className="py-2 pr-3">Next Run (UTC)</th>
-                <th className="py-2 pr-3">Last</th>
-                <th className="py-2">Actions</th>
+                <th className="ui-th">Name</th>
+                <th className="ui-th">Enabled</th>
+                <th className="ui-th">Scope</th>
+                <th className="ui-th">Cadence</th>
+                <th className="ui-th">Retention (L/D/W/M)</th>
+                <th className="ui-th">Next Run (UTC)</th>
+                <th className="ui-th">Last</th>
+                <th className="ui-th text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-hairline">
               {schedules.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-6 text-center text-slate-500">
+                  <td colSpan={8} className="px-4 py-8 text-center text-ink-muted">
                     No schedules configured.
                   </td>
                 </tr>
               ) : (
                 schedules.map((s) => (
-                  <tr key={s.id}>
-                    <td className="py-2 pr-3 font-medium text-slate-100">{s.name}</td>
-                    <td className="py-2 pr-3">
+                  <tr key={s.id} className="hover:bg-subtle">
+                    <td className="ui-td font-medium text-ink">{s.name}</td>
+                    <td className="ui-td">
                       <button
                         type="button"
                         onClick={() => toggleSchedMutation.mutate(s)}
-                        className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                        className={`rounded border px-2 py-0.5 text-[10px] font-medium leading-none transition-colors ${
                           s.enabled
-                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                            : "border-slate-700 bg-slate-800 text-slate-400"
+                            ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)] hover:bg-[rgba(34,197,94,0.14)]"
+                            : "border-hairline bg-canvas text-ink-muted hover:text-ink-secondary"
                         }`}
                       >
                         {s.enabled ? "Enabled" : "Paused"}
                       </button>
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {s.layer}
                       {s.app_id ? ` / ${s.app_id}` : ""}
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {s.schedule_kind === "interval_hours"
                         ? `every ${s.interval_hours}h`
                         : s.schedule_kind === "daily_utc"
                           ? `daily ${s.time_utc}`
                           : `${DAY_NAMES[s.day_of_week ?? 0]} ${s.time_utc}`}
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {s.keep_last}/{s.keep_daily}/{s.keep_weekly}/{s.keep_monthly}
                       {s.auto_prune && (
-                        <span className="ml-1.5 rounded bg-amber-500/15 px-1 py-0.5 text-[10px] text-amber-300">
+                        <span className="ml-1.5 rounded border border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] px-1 py-0.5 text-[10px] text-[var(--status-warning-text)]">
                           auto-prune
                         </span>
                       )}
                     </td>
-                    <td className="whitespace-nowrap py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
                       {s.next_run_at ? new Date(s.next_run_at).toLocaleString() : "—"}
                     </td>
-                    <td className="py-2 pr-3">
+                    <td className="ui-td">
                       {s.last_status ? <StateBadge value={s.last_status} /> : "—"}
                     </td>
-                    <td className="whitespace-nowrap py-2">
-                      <div className="flex items-center gap-2">
+                    <td className="ui-td whitespace-nowrap text-right">
+                      <div className="inline-flex items-center gap-3 text-[11px]">
                         <button
                           type="button"
                           onClick={() => openEditSchedule(s)}
-                          className="text-sky-300 hover:text-sky-200"
+                          className="font-medium text-[var(--status-info-text)] transition-colors hover:text-ink"
                         >
                           Edit
                         </button>
                         <button
                           type="button"
                           onClick={() => setDeleteSchedTarget(s)}
-                          className="text-rose-300 hover:text-rose-200"
+                          className="font-medium text-[var(--status-critical-text)] transition-colors hover:text-ink"
                         >
                           Delete
                         </button>
@@ -1179,16 +1200,16 @@ export function BackupsPage() {
         subtitle="Creates the encrypted local repository using the configured 0600 password file."
         onClose={() => setInitModalOpen(false)}
       >
-        <div className="space-y-4 text-xs text-slate-300">
-          <p>
-            Ensure your Restic password file is backed up in offline key escrow before initializing.
-            Losing this password permanently renders all backups unreadable.
+        <div className="space-y-4 text-xs text-ink-secondary">
+          <p className="leading-relaxed">
+            Ensure your Restic password file is backed up in offline key escrow before
+            initializing. Losing this password permanently renders all backups unreadable.
           </p>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
             <button
               type="button"
               onClick={() => setInitModalOpen(false)}
-              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+              className="ui-btn-secondary"
             >
               Cancel
             </button>
@@ -1196,7 +1217,7 @@ export function BackupsPage() {
               type="button"
               disabled={initMutation.isPending}
               onClick={() => initMutation.mutate()}
-              className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              className="ui-btn-primary"
             >
               Confirm Initialize
             </button>
@@ -1211,13 +1232,13 @@ export function BackupsPage() {
         subtitle="Runs restic check asynchronously and stamps last_verified_at on success."
         onClose={() => setCheckModalOpen(false)}
       >
-        <div className="space-y-3 text-xs">
+        <div className="space-y-4 text-xs">
           <label className="block">
-            <span className="text-slate-300">Data Subset</span>
+            <span className="ui-label">Data Subset</span>
             <select
               value={checkSubset}
               onChange={(e) => setCheckSubset(e.target.value as "none" | "5%" | "10%" | "all")}
-              className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+              className="ui-input py-1.5 text-xs"
             >
               <option value="none">Metadata only (none)</option>
               <option value="5%">5% data sample</option>
@@ -1226,19 +1247,19 @@ export function BackupsPage() {
             </select>
           </label>
           <label className="block">
-            <span className="text-slate-300">Reason (optional)</span>
+            <span className="ui-label">Reason (optional)</span>
             <input
               type="text"
               value={checkReason}
               onChange={(e) => setCheckReason(e.target.value)}
-              className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+              className="ui-input py-1.5 text-xs"
             />
           </label>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
             <button
               type="button"
               onClick={() => setCheckModalOpen(false)}
-              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+              className="ui-btn-secondary"
             >
               Cancel
             </button>
@@ -1246,7 +1267,7 @@ export function BackupsPage() {
               type="button"
               disabled={checkMutation.isPending}
               onClick={() => checkMutation.mutate()}
-              className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+              className="ui-btn-primary"
             >
               Start Check
             </button>
@@ -1261,60 +1282,60 @@ export function BackupsPage() {
         subtitle="Runs restic forget. Dry-run is enabled by default."
         onClose={() => setPruneModalOpen(false)}
       >
-        <div className="space-y-3 text-xs">
-          <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="text-slate-400">keep_last</span>
+              <span className="ui-label">keep_last</span>
               <input
                 type="number"
                 min={1}
                 value={pruneKeepLast}
                 onChange={(e) => setPruneKeepLast(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                className="ui-input py-1.5 font-mono text-xs tabular-nums"
               />
             </label>
             <label className="block">
-              <span className="text-slate-400">keep_daily</span>
+              <span className="ui-label">keep_daily</span>
               <input
                 type="number"
                 min={0}
                 value={pruneKeepDaily}
                 onChange={(e) => setPruneKeepDaily(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                className="ui-input py-1.5 font-mono text-xs tabular-nums"
               />
             </label>
             <label className="block">
-              <span className="text-slate-400">keep_weekly</span>
+              <span className="ui-label">keep_weekly</span>
               <input
                 type="number"
                 min={0}
                 value={pruneKeepWeekly}
                 onChange={(e) => setPruneKeepWeekly(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                className="ui-input py-1.5 font-mono text-xs tabular-nums"
               />
             </label>
             <label className="block">
-              <span className="text-slate-400">keep_monthly</span>
+              <span className="ui-label">keep_monthly</span>
               <input
                 type="number"
                 min={0}
                 value={pruneKeepMonthly}
                 onChange={(e) => setPruneKeepMonthly(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                className="ui-input py-1.5 font-mono text-xs tabular-nums"
               />
             </label>
           </div>
           <label className="block">
-            <span className="text-slate-400">Tags (comma-separated, optional)</span>
+            <span className="ui-label">Tags (comma-separated, optional)</span>
             <input
               type="text"
               value={pruneTags}
               onChange={(e) => setPruneTags(e.target.value)}
               placeholder="layer2, app:akira"
-              className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+              className="ui-input py-1.5 font-mono text-xs"
             />
           </label>
-          <label className="flex items-center gap-2 text-slate-200">
+          <label className="flex items-center gap-2 text-ink">
             <input
               type="checkbox"
               checked={pruneDryRun}
@@ -1326,12 +1347,12 @@ export function BackupsPage() {
             Dry run only (safe preview)
           </label>
           {!pruneDryRun && (
-            <div className="space-y-2 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 text-rose-200">
-              <div className="flex items-center gap-1.5 font-semibold">
-                <AlertTriangle className="h-4 w-4 text-rose-400" />
+            <div className="space-y-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-canvas p-3 text-ink-secondary">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--status-critical-text)]">
+                <AlertTriangle className="h-3.5 w-3.5 text-[var(--status-critical)]" strokeWidth={1.75} />
                 Destructive prune permanently removes unreferenced snapshots.
               </div>
-              <label className="flex items-center gap-2">
+              <label className="flex items-center gap-2 text-ink">
                 <input
                   type="checkbox"
                   checked={pruneConfirm}
@@ -1340,21 +1361,21 @@ export function BackupsPage() {
                 I confirm permanent snapshot pruning
               </label>
               <label className="block">
-                <span className="text-rose-200/80">Reason (required)</span>
+                <span className="ui-label">Reason (required)</span>
                 <input
                   type="text"
                   value={pruneReason}
                   onChange={(e) => setPruneReason(e.target.value)}
-                  className="mt-1 w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 text-slate-200"
+                  className="ui-input py-1.5 text-xs"
                 />
               </label>
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
             <button
               type="button"
               onClick={() => setPruneModalOpen(false)}
-              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+              className="ui-btn-secondary"
             >
               Cancel
             </button>
@@ -1365,9 +1386,11 @@ export function BackupsPage() {
                 (!pruneDryRun && (!pruneConfirm || !pruneReason.trim()))
               }
               onClick={() => pruneMutation.mutate()}
-              className={`rounded px-3 py-1.5 font-medium text-white disabled:opacity-40 ${
-                pruneDryRun ? "bg-sky-600 hover:bg-sky-500" : "bg-rose-600 hover:bg-rose-500"
-              }`}
+              className={
+                pruneDryRun
+                  ? "ui-btn-primary"
+                  : "inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-40"
+              }
             >
               {pruneDryRun ? "Run Dry-Run" : "Prune Snapshots"}
             </button>
@@ -1393,39 +1416,42 @@ export function BackupsPage() {
         onClose={() => setRestoreTarget(null)}
       >
         {restoreTarget && (
-          <div className="space-y-3 text-xs">
+          <div className="space-y-4 text-xs">
             {restoreMode === "stage" && (
-              <div className="rounded-lg border border-amber-500/30 bg-amber-950/30 p-3 text-amber-200">
+              <div className="rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-canvas p-3 text-ink-secondary">
                 Staging extracts to disk for offline cutover. Once complete, stop hub-api and run{" "}
-                <code className="font-mono text-[11px]">python -m hub.cli backup restore-control-plane</code>.
+                <code className="font-mono text-[11px] text-[var(--status-warning-text)]">
+                  python -m hub.cli backup restore-control-plane
+                </code>
+                .
               </div>
             )}
             {restoreMode === "live" && (
-              <div className="space-y-2.5 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 text-rose-200">
-                <div className="font-semibold">
+              <div className="space-y-3 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-canvas p-3 text-ink-secondary">
+                <div className="font-medium text-[var(--status-critical-text)]">
                   Live restore overwrites declared Docker volumes for {restoreTarget.app_id}.
                 </div>
                 <label className="block">
-                  <span>Type exact Backup ID ({restoreTarget.id})</span>
+                  <span className="text-ink">Type exact Backup ID ({restoreTarget.id})</span>
                   <input
                     type="text"
                     aria-label="Confirm backup ID"
                     value={confirmBackupId}
                     onChange={(e) => setConfirmBackupId(e.target.value)}
-                    className="mt-1 w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 font-mono text-slate-200"
+                    className="ui-input mt-1 py-1.5 font-mono text-xs"
                   />
                 </label>
                 <label className="block">
-                  <span>Type exact App ID ({restoreTarget.app_id})</span>
+                  <span className="text-ink">Type exact App ID ({restoreTarget.app_id})</span>
                   <input
                     type="text"
                     aria-label="Confirm app ID"
                     value={confirmAppId}
                     onChange={(e) => setConfirmAppId(e.target.value)}
-                    className="mt-1 w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 font-mono text-slate-200"
+                    className="ui-input mt-1 py-1.5 font-mono text-xs"
                   />
                 </label>
-                <label className="flex items-center gap-2">
+                <label className="flex items-center gap-2 text-ink">
                   <input
                     type="checkbox"
                     checked={confirmOverwrite}
@@ -1452,20 +1478,20 @@ export function BackupsPage() {
               </div>
             )}
             <label className="block">
-              <span className="text-slate-300">Reason (required)</span>
+              <span className="ui-label">Reason (required)</span>
               <input
                 type="text"
                 aria-label="Restore reason"
                 value={restoreReason}
                 onChange={(e) => setRestoreReason(e.target.value)}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+                className="ui-input py-1.5 text-xs"
               />
             </label>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
               <button
                 type="button"
                 onClick={() => setRestoreTarget(null)}
-                className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+                className="ui-btn-secondary"
               >
                 Cancel
               </button>
@@ -1475,11 +1501,11 @@ export function BackupsPage() {
                   restoreMutation.isPending || !restoreReason.trim() || !liveConfirmValid
                 }
                 onClick={() => restoreMutation.mutate()}
-                className={`rounded px-3 py-1.5 font-medium text-white disabled:opacity-40 ${
+                className={
                   restoreMode === "live"
-                    ? "bg-rose-600 hover:bg-rose-500"
-                    : "bg-sky-600 hover:bg-sky-500"
-                }`}
+                    ? "inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-40"
+                    : "ui-btn-primary"
+                }
               >
                 {restoreMode === "live"
                   ? "Execute Live Restore"
@@ -1498,18 +1524,18 @@ export function BackupsPage() {
         title={editingSched ? "Edit Backup Schedule" : "Create Backup Schedule"}
         onClose={() => setSchedModalOpen(false)}
       >
-        <div className="space-y-3 text-xs">
+        <div className="space-y-3.5 text-xs">
           <label className="block">
-            <span className="text-slate-300">Schedule Name</span>
+            <span className="ui-label">Schedule Name</span>
             <input
               type="text"
               aria-label="Schedule name"
               value={schedName}
               onChange={(e) => setSchedName(e.target.value)}
-              className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+              className="ui-input py-1.5 text-xs"
             />
           </label>
-          <label className="flex items-center gap-2 text-slate-200">
+          <label className="flex items-center gap-2 text-ink">
             <input
               type="checkbox"
               checked={schedEnabled}
@@ -1518,14 +1544,14 @@ export function BackupsPage() {
             Enabled
           </label>
           {!editingSched && (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-3">
               <label className="block">
-                <span className="text-slate-300">Layer</span>
+                <span className="ui-label">Layer</span>
                 <select
                   aria-label="Schedule layer"
                   value={schedLayer}
                   onChange={(e) => setSchedLayer(e.target.value as "layer1" | "layer2" | "full")}
-                  className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200"
+                  className="ui-input py-1.5 text-xs"
                 >
                   <option value="layer1">layer1</option>
                   <option value="layer2">layer2</option>
@@ -1534,27 +1560,27 @@ export function BackupsPage() {
               </label>
               {schedLayer !== "layer1" && (
                 <label className="block">
-                  <span className="text-slate-300">App ID (optional for full)</span>
+                  <span className="ui-label">App ID (optional for full)</span>
                   <input
                     type="text"
                     value={schedAppId}
                     onChange={(e) => setSchedAppId(e.target.value)}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200"
+                    className="ui-input py-1.5 font-mono text-xs"
                   />
                 </label>
               )}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="text-slate-300">Schedule Kind</span>
+              <span className="ui-label">Schedule Kind</span>
               <select
                 aria-label="Schedule kind"
                 value={schedKind}
                 onChange={(e) =>
                   setSchedKind(e.target.value as "interval_hours" | "daily_utc" | "weekly_utc")
                 }
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200"
+                className="ui-input py-1.5 text-xs"
               >
                 <option value="interval_hours">interval_hours</option>
                 <option value="daily_utc">daily_utc</option>
@@ -1563,36 +1589,36 @@ export function BackupsPage() {
             </label>
             {schedKind === "interval_hours" ? (
               <label className="block">
-                <span className="text-slate-300">Interval (hours)</span>
+                <span className="ui-label">Interval (hours)</span>
                 <input
                   type="number"
                   min={1}
                   max={720}
                   value={schedIntervalHours}
                   onChange={(e) => setSchedIntervalHours(Number(e.target.value))}
-                  className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200"
+                  className="ui-input py-1.5 font-mono text-xs tabular-nums"
                 />
               </label>
             ) : (
               <label className="block">
-                <span className="text-slate-300">Time (UTC HH:MM)</span>
+                <span className="ui-label">Time (UTC HH:MM)</span>
                 <input
                   type="text"
                   value={schedTimeUtc}
                   onChange={(e) => setSchedTimeUtc(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-slate-200"
+                  className="ui-input py-1.5 font-mono text-xs tabular-nums"
                 />
               </label>
             )}
           </div>
           {schedKind === "weekly_utc" && (
             <label className="block">
-              <span className="text-slate-300">Day of Week (0=Mon..6=Sun)</span>
+              <span className="ui-label">Day of Week (0=Mon..6=Sun)</span>
               <select
                 aria-label="Day of week"
                 value={schedDayOfWeek}
                 onChange={(e) => setSchedDayOfWeek(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200"
+                className="ui-input py-1.5 text-xs"
               >
                 {DAY_NAMES.map((name, idx) => (
                   <option key={name} value={idx}>
@@ -1604,47 +1630,47 @@ export function BackupsPage() {
           )}
           <div className="grid grid-cols-4 gap-2">
             <label className="block">
-              <span className="text-slate-400">keep_last</span>
+              <span className="ui-label text-[11px]">keep_last</span>
               <input
                 type="number"
                 min={1}
                 value={schedKeepLast}
                 onChange={(e) => setSchedKeepLast(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                className="ui-input py-1.5 font-mono text-xs tabular-nums"
               />
             </label>
             <label className="block">
-              <span className="text-slate-400">daily</span>
+              <span className="ui-label text-[11px]">daily</span>
               <input
                 type="number"
                 min={0}
                 value={schedKeepDaily}
                 onChange={(e) => setSchedKeepDaily(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                className="ui-input py-1.5 font-mono text-xs tabular-nums"
               />
             </label>
             <label className="block">
-              <span className="text-slate-400">weekly</span>
+              <span className="ui-label text-[11px]">weekly</span>
               <input
                 type="number"
                 min={0}
                 value={schedKeepWeekly}
                 onChange={(e) => setSchedKeepWeekly(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                className="ui-input py-1.5 font-mono text-xs tabular-nums"
               />
             </label>
             <label className="block">
-              <span className="text-slate-400">monthly</span>
+              <span className="ui-label text-[11px]">monthly</span>
               <input
                 type="number"
                 min={0}
                 value={schedKeepMonthly}
                 onChange={(e) => setSchedKeepMonthly(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                className="ui-input py-1.5 font-mono text-xs tabular-nums"
               />
             </label>
           </div>
-          <label className="flex items-center gap-2 text-slate-200">
+          <label className="flex items-center gap-2 text-ink">
             <input
               type="checkbox"
               checked={schedAutoPrune}
@@ -1652,11 +1678,11 @@ export function BackupsPage() {
             />
             Auto-prune after successful scheduled run
           </label>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
             <button
               type="button"
               onClick={() => setSchedModalOpen(false)}
-              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+              className="ui-btn-secondary"
             >
               Cancel
             </button>
@@ -1664,7 +1690,7 @@ export function BackupsPage() {
               type="button"
               disabled={saveSchedMutation.isPending || !schedName.trim()}
               onClick={() => saveSchedMutation.mutate()}
-              className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              className="ui-btn-primary"
             >
               Save Schedule
             </button>
@@ -1679,15 +1705,16 @@ export function BackupsPage() {
         onClose={() => setDeleteSchedTarget(null)}
       >
         {deleteSchedTarget && (
-          <div className="space-y-4 text-xs text-slate-300">
+          <div className="space-y-4 text-xs text-ink-secondary">
             <p>
-              Delete schedule <strong>{deleteSchedTarget.name}</strong>? Historical backup records will remain intact.
+              Delete schedule <strong className="font-medium text-ink">{deleteSchedTarget.name}</strong>?
+              Historical backup records will remain intact.
             </p>
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
               <button
                 type="button"
                 onClick={() => setDeleteSchedTarget(null)}
-                className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+                className="ui-btn-secondary"
               >
                 Cancel
               </button>
@@ -1695,7 +1722,7 @@ export function BackupsPage() {
                 type="button"
                 disabled={deleteSchedMutation.isPending}
                 onClick={() => deleteSchedMutation.mutate(deleteSchedTarget.id)}
-                className="rounded bg-rose-600 px-3 py-1.5 font-medium text-white hover:bg-rose-500"
+                className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-50"
               >
                 Delete
               </button>
@@ -1710,15 +1737,17 @@ export function BackupsPage() {
         title="Initialize Offsite S3 Repository"
         onClose={() => setOffsiteInitModalOpen(false)}
       >
-        <div className="space-y-4 text-xs text-slate-300">
-          <p>
-            Initialize the configured S3 offsite Restic repository using chunker parameters copied from the local primary repository (<code>--copy-chunker-params</code>)?
+        <div className="space-y-4 text-xs text-ink-secondary">
+          <p className="leading-relaxed">
+            Initialize the configured S3 offsite Restic repository using chunker parameters copied
+            from the local primary repository (
+            <code className="font-mono text-ink">--copy-chunker-params</code>)?
           </p>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
             <button
               type="button"
               onClick={() => setOffsiteInitModalOpen(false)}
-              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+              className="ui-btn-secondary"
             >
               Cancel
             </button>
@@ -1726,7 +1755,7 @@ export function BackupsPage() {
               type="button"
               disabled={offsiteInitMutation.isPending}
               onClick={() => offsiteInitMutation.mutate()}
-              className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              className="ui-btn-primary"
             >
               Confirm Initialize
             </button>

@@ -347,177 +347,16 @@ export function LogsTab({ app }: { app: AppDetail }) {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-100">Container Logs</h2>
-          <p className="text-xs text-slate-400">
-            Redacted historical reads and live SSE log streaming (max {MAX_LOG_BUFFER.toLocaleString()} buffered lines).
-          </p>
-        </div>
-        <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => handleModeChange("historical")}
-            className={`rounded-md px-3 py-1 font-medium transition ${
-              mode === "historical"
-                ? "bg-sky-500/20 text-sky-300"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Historical
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeChange("live")}
-            className={`rounded-md px-3 py-1 font-medium transition ${
-              mode === "live"
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Live
-          </button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs">
-        <select
-          aria-label="Service filter"
-          value={service}
-          onChange={(e) => setService(e.target.value)}
-          className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
-        >
-          <option value="">All services</option>
-          {discoveredServices.map((svc) => (
-            <option key={svc} value={svc}>
-              {svc}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Stream filter"
-          value={streamFilter}
-          onChange={(e) => setStreamFilter(e.target.value as StreamFilter)}
-          className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
-        >
-          <option value="all">All streams</option>
-          <option value="stdout">stdout</option>
-          <option value="stderr">stderr</option>
-        </select>
-
-        <select
-          aria-label="Tail lines"
-          value={mode === "historical" ? histTail : liveTail}
-          onChange={(e) => {
-            const val = Number(e.target.value);
-            if (mode === "historical") setHistTail(val);
-            else setLiveTail(val);
-          }}
-          className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
-        >
-          {(mode === "historical" ? HISTORICAL_TAILS : LIVE_TAILS).map((n) => (
-            <option key={n} value={n}>
-              tail {n}
-            </option>
-          ))}
-        </select>
-
-        <input
-          type="text"
-          aria-label="Filter log text"
-          placeholder="Filter text…"
-          value={textFilter}
-          onChange={(e) => setTextFilter(e.target.value)}
-          className="min-w-[160px] flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500"
-        />
-
-        {mode === "historical" ? (
-          <button
-            type="button"
-            onClick={() => void histQuery.refetch()}
-            disabled={histQuery.isFetching}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${histQuery.isFetching ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handlePauseResume}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800"
-          >
-            {paused ? <Play className="h-3.5 w-3.5 text-emerald-400" /> : <Pause className="h-3.5 w-3.5 text-amber-400" />}
-            {paused ? "Resume" : "Pause"}
-          </button>
-        )}
-
-        <label className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-slate-300">
-          <input
-            type="checkbox"
-            checked={autoScroll}
-            onChange={(e) => setAutoScroll(e.target.checked)}
-            className="rounded border-slate-700 bg-slate-950"
-          />
-          Auto-scroll
-        </label>
-
-        {mode === "live" && (
-          <button
-            type="button"
-            onClick={handleClear}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Clear
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={handleDownload}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800"
-        >
-          <Download className="h-3.5 w-3.5" />
-          Download
-        </button>
-      </div>
-
-      {mode === "live" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-          <div className="flex items-center gap-2">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                liveStatus === "Live"
-                  ? "bg-emerald-400"
-                  : liveStatus === "Paused"
-                    ? "bg-amber-400"
-                    : liveStatus.startsWith("Ended")
-                      ? "bg-slate-500"
-                      : "bg-sky-400"
-              }`}
-            />
-            <span data-testid="live-status">{liveStatus}</span>
-            {liveTrimmed && (
-              <span className="text-amber-300">Showing newest 5,000 lines</span>
-            )}
-          </div>
-          {lastHeartbeat && (
-            <span className="font-mono text-slate-500">
-              Last heartbeat: {new Date(lastHeartbeat).toLocaleTimeString()}
-            </span>
-          )}
-        </div>
-      )}
-
+    <div className="space-y-3">
       {streamNotice && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200"
+          className="flex items-center gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle px-3.5 py-2 text-xs text-ink"
         >
-          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+          <AlertTriangle
+            className="h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]"
+            strokeWidth={1.75}
+          />
           <span>{streamNotice}</span>
         </div>
       )}
@@ -529,74 +368,249 @@ export function LogsTab({ app }: { app: AppDetail }) {
       {mode === "live" && streamError != null && (
         <div className="space-y-2">
           <ProblemAlert error={streamError} />
-          <button
-            type="button"
-            onClick={handleRetryLive}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
+          <button type="button" onClick={handleRetryLive} className="ui-btn-secondary">
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
             Retry
           </button>
         </div>
       )}
 
-      <div className="relative">
-        <div
-          ref={viewportRef}
-          onScroll={handleViewportScroll}
-          className="h-[28rem] overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-5"
-        >
-          {mode === "historical" && histQuery.isLoading ? (
-            <div className="py-12 text-center text-slate-500">Loading logs…</div>
-          ) : filteredEntries.length === 0 ? (
-            <div className="py-12 text-center text-slate-500">No log lines to display.</div>
-          ) : (
-            filteredEntries.map((entry) => (
-              <div
-                key={entry.id}
-                className="flex items-baseline gap-2 border-b border-slate-900/60 py-0.5 hover:bg-slate-900/40"
+      <div className="overflow-hidden rounded-lg border border-hairline bg-canvas">
+        {/* Single-row hairline terminal toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-md border border-strong bg-canvas p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => handleModeChange("historical")}
+                className={`rounded px-2.5 py-0.5 font-medium transition-colors ${
+                  mode === "historical"
+                    ? "bg-subtle text-ink"
+                    : "text-ink-muted hover:text-ink-secondary"
+                }`}
               >
-                <span className="shrink-0 text-slate-500 tabular-nums">
-                  {entry.timestamp.slice(11, 23) || entry.timestamp}
-                </span>
-                <span className="shrink-0 rounded bg-slate-800/80 px-1.5 text-[10px] text-slate-300">
-                  {entry.service || "app"}
-                </span>
+                Historical
+              </button>
+              <button
+                type="button"
+                onClick={() => handleModeChange("live")}
+                className={`rounded px-2.5 py-0.5 font-medium transition-colors ${
+                  mode === "live"
+                    ? "bg-subtle text-[var(--status-healthy-text)]"
+                    : "text-ink-muted hover:text-ink-secondary"
+                }`}
+              >
+                Live
+              </button>
+            </div>
+
+            <select
+              aria-label="Service filter"
+              value={service}
+              onChange={(e) => setService(e.target.value)}
+              className="ui-input w-auto py-1 text-[11px]"
+            >
+              <option value="">All services</option>
+              {discoveredServices.map((svc) => (
+                <option key={svc} value={svc}>
+                  {svc}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Stream filter"
+              value={streamFilter}
+              onChange={(e) => setStreamFilter(e.target.value as StreamFilter)}
+              className="ui-input w-auto py-1 text-[11px]"
+            >
+              <option value="all">All streams</option>
+              <option value="stdout">stdout</option>
+              <option value="stderr">stderr</option>
+            </select>
+
+            <select
+              aria-label="Tail lines"
+              value={mode === "historical" ? histTail : liveTail}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                if (mode === "historical") setHistTail(val);
+                else setLiveTail(val);
+              }}
+              className="ui-input w-auto py-1 text-[11px] tabular-nums"
+            >
+              {(mode === "historical" ? HISTORICAL_TAILS : LIVE_TAILS).map((n) => (
+                <option key={n} value={n}>
+                  tail {n}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="text"
+              aria-label="Filter log text"
+              placeholder="Filter text…"
+              value={textFilter}
+              onChange={(e) => setTextFilter(e.target.value)}
+              className="ui-input w-40 py-1 font-mono text-[11px] sm:w-48"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {mode === "live" && (
+              <span className="inline-flex items-center gap-1.5 pr-1 text-[11px] text-ink-secondary">
                 <span
-                  className={`shrink-0 text-[10px] uppercase ${
-                    entry.stream === "stderr" ? "text-rose-300" : "text-slate-500"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    liveStatus === "Live"
+                      ? "bg-[var(--status-healthy)]"
+                      : liveStatus === "Paused"
+                        ? "bg-[var(--status-warning)]"
+                        : liveStatus.startsWith("Ended")
+                          ? "bg-[var(--status-neutral)]"
+                          : "bg-[var(--status-info)]"
                   }`}
-                >
-                  {entry.stream}
-                </span>
-                {entry.truncated && (
-                  <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1 text-[10px] text-amber-300">
-                    trunc
-                  </span>
+                  aria-hidden="true"
+                />
+                <span data-testid="live-status">{liveStatus}</span>
+              </span>
+            )}
+
+            {mode === "historical" ? (
+              <button
+                type="button"
+                onClick={() => void histQuery.refetch()}
+                disabled={histQuery.isFetching}
+                className="ui-btn-secondary py-1 text-[11px]"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${histQuery.isFetching ? "animate-spin" : ""}`}
+                  strokeWidth={1.75}
+                />
+                Refresh
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handlePauseResume}
+                className="ui-btn-secondary py-1 text-[11px]"
+              >
+                {paused ? (
+                  <Play className="h-3 w-3 text-[var(--status-healthy)]" strokeWidth={1.75} />
+                ) : (
+                  <Pause className="h-3 w-3 text-[var(--status-warning)]" strokeWidth={1.75} />
                 )}
-                <span className="whitespace-pre-wrap break-all text-slate-200">
-                  {entry.message}
-                </span>
+                {paused ? "Resume" : "Pause"}
+              </button>
+            )}
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-[11px] text-ink-secondary">
+              <input
+                type="checkbox"
+                checked={autoScroll}
+                onChange={(e) => setAutoScroll(e.target.checked)}
+              />
+              Auto-scroll
+            </label>
+
+            {mode === "live" && (
+              <button
+                type="button"
+                onClick={handleClear}
+                className="ui-btn-secondary py-1 text-[11px]"
+              >
+                <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                Clear
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="ui-btn-secondary py-1 text-[11px]"
+            >
+              <Download className="h-3 w-3" strokeWidth={1.75} />
+              Download
+            </button>
+          </div>
+        </div>
+
+        {/* Terminal viewport */}
+        <div className="relative">
+          <div
+            ref={viewportRef}
+            onScroll={handleViewportScroll}
+            className="h-[30rem] overflow-y-auto bg-canvas px-3 py-2 font-mono text-[12px] leading-5"
+          >
+            {mode === "historical" && histQuery.isLoading ? (
+              <div className="py-12 text-center text-xs text-ink-muted">Loading logs…</div>
+            ) : filteredEntries.length === 0 ? (
+              <div className="py-12 text-center text-xs text-ink-muted">
+                No log lines to display.
               </div>
-            ))
+            ) : (
+              filteredEntries.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex items-baseline gap-2.5 rounded px-1 py-0.5 transition-colors hover:bg-surface"
+                >
+                  <span className="shrink-0 text-[11px] text-ink-muted tabular-nums">
+                    {entry.timestamp.slice(11, 23) || entry.timestamp}
+                  </span>
+                  <span className="shrink-0 rounded border border-hairline bg-surface px-1.5 text-[10px] leading-4 text-ink-secondary">
+                    {entry.service || "app"}
+                  </span>
+                  <span
+                    className={`shrink-0 text-[10px] uppercase ${
+                      entry.stream === "stderr" ? "text-[var(--status-critical-text)]" : "text-ink-muted"
+                    }`}
+                  >
+                    {entry.stream}
+                  </span>
+                  {entry.truncated && (
+                    <span className="shrink-0 rounded border border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] px-1 text-[10px] leading-4 text-[var(--status-warning-text)]">
+                      trunc
+                    </span>
+                  )}
+                  <span className="whitespace-pre-wrap break-all text-ink">{entry.message}</span>
+                </div>
+              ))
+            )}
+          </div>
+
+          {!autoScroll && filteredEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setAutoScroll(true);
+                if (viewportRef.current) {
+                  viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
+                }
+              }}
+              className="ui-btn-secondary absolute bottom-3 right-4 py-1 text-[11px]"
+            >
+              <ArrowDown className="h-3 w-3" strokeWidth={1.75} />
+              Jump to bottom
+            </button>
           )}
         </div>
 
-        {!autoScroll && filteredEntries.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              setAutoScroll(true);
-              if (viewportRef.current) {
-                viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
-              }
-            }}
-            className="absolute bottom-3 right-4 inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900/95 px-3 py-1 text-[11px] font-medium text-slate-200 shadow hover:bg-slate-800"
-          >
-            <ArrowDown className="h-3 w-3" />
-            Jump to bottom
-          </button>
-        )}
+        {/* Minimal status footer */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline bg-surface px-3 py-1.5 text-[11px] text-ink-muted tabular-nums">
+          <div className="flex items-center gap-2">
+            <span>
+              {filteredEntries.length.toLocaleString()} line
+              {filteredEntries.length === 1 ? "" : "s"}
+            </span>
+            {mode === "live" && liveTrimmed && (
+              <span className="text-[var(--status-warning-text)]">Showing newest 5,000 lines</span>
+            )}
+          </div>
+          <span className="font-mono">
+            {mode === "live" && lastHeartbeat
+              ? `Last heartbeat: ${new Date(lastHeartbeat).toLocaleTimeString()}`
+              : `buffer max ${MAX_LOG_BUFFER.toLocaleString()}`}
+          </span>
+        </div>
       </div>
     </div>
   );

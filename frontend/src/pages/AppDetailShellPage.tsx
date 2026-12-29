@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { appsApi, deploymentsApi } from "../api/endpoints";
 import { ProblemAlert } from "../components/ProblemAlert";
 import { StateBadge } from "../components/StateBadge";
@@ -53,6 +53,7 @@ export function AppDetailShellPage() {
   const [pollingDeploymentId, setPollingDeploymentId] = useState<string | null>(null);
   const [completedBanner, setCompletedBanner] = useState<CompletedBanner | null>(null);
   const [inspectDeploymentId, setInspectDeploymentId] = useState<string | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const appQuery = useQuery({
     queryKey: ["app", appId],
@@ -98,6 +99,24 @@ export function AppDetailShellPage() {
     setSearchParams(next, { replace: true });
   }
 
+  function handleTabKeyDown(ev: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number | null = null;
+    if (ev.key === "ArrowRight") {
+      nextIndex = (index + 1) % TABS.length;
+    } else if (ev.key === "ArrowLeft") {
+      nextIndex = (index - 1 + TABS.length) % TABS.length;
+    } else if (ev.key === "Home") {
+      nextIndex = 0;
+    } else if (ev.key === "End") {
+      nextIndex = TABS.length - 1;
+    }
+    if (nextIndex === null) return;
+    ev.preventDefault();
+    const target = TABS[nextIndex];
+    selectTab(target.id);
+    tabRefs.current[nextIndex]?.focus();
+  }
+
   function handleDeploymentStarted(deploymentId: string) {
     setCompletedBanner(null);
     setPollingDeploymentId(deploymentId);
@@ -111,19 +130,19 @@ export function AppDetailShellPage() {
   }
 
   if (appQuery.isLoading) {
-    return <div className="py-12 text-center text-sm text-slate-400">Loading application…</div>;
+    return <div className="py-12 text-center text-xs text-ink-secondary">Loading application…</div>;
   }
 
   if (appQuery.error != null) {
     return (
       <div className="space-y-4">
-        <Link
-          to="/apps"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-200"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Apps
-        </Link>
+        <div className="flex items-center gap-1.5 text-xs text-ink-muted">
+          <Link to="/apps" className="transition-colors hover:text-ink">
+            Apps
+          </Link>
+          <span>/</span>
+          <span className="font-mono text-ink-secondary">{appId}</span>
+        </div>
         <ProblemAlert error={appQuery.error} />
       </div>
     );
@@ -139,24 +158,22 @@ export function AppDetailShellPage() {
     pollQuery.data?.status === "running";
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-3">
-        <Link
-          to="/apps"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-200"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Apps
-        </Link>
+    <div className="space-y-5">
+      <div className="space-y-2.5">
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-ink-muted">
+          <Link to="/apps" className="transition-colors hover:text-ink">
+            Apps
+          </Link>
+          <span aria-hidden="true">/</span>
+          <span className="font-mono text-ink-secondary">{app.app_id}</span>
+        </nav>
 
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight text-slate-100">{app.name}</h1>
-            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-xs text-slate-400">
-              <span>{app.app_id}</span>
-              <span className="text-slate-700">•</span>
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold tracking-tight text-ink">{app.name}</h1>
+            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-muted">
               <span className="uppercase">{app.source_type}</span>
-              <span className="text-slate-700">•</span>
+              <span className="text-strong">·</span>
               <span>manifest v{app.manifest_version}</span>
             </div>
           </div>
@@ -170,19 +187,19 @@ export function AppDetailShellPage() {
       {pollingDeploymentId && (
         <div
           role="status"
-          className="flex items-center justify-between gap-3 rounded-lg border border-sky-500/40 bg-sky-950/40 px-4 py-2.5 text-xs text-sky-200"
+          className="flex items-center justify-between gap-3 rounded-md border border-hairline border-l-2 border-l-[var(--status-info)] bg-subtle px-3.5 py-2.5 text-xs text-ink"
         >
           <div className="flex items-center gap-2">
-            <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--status-info)]" strokeWidth={2} />
             <span>
-              Deployment <span className="font-mono">{pollingDeploymentId.slice(0, 8)}</span> is{" "}
-              <strong>{pollQuery.data?.status ?? "queued"}</strong>…
+              Deployment <span className="ui-mono-id">{pollingDeploymentId.slice(0, 8)}</span> is{" "}
+              <strong className="font-medium">{pollQuery.data?.status ?? "queued"}</strong>…
             </span>
           </div>
           <button
             type="button"
             onClick={() => handleInspectDeployment(pollingDeploymentId)}
-            className="font-medium text-sky-300 hover:text-sky-200"
+            className="text-xs font-medium text-[var(--status-info-text)] transition-colors hover:text-ink"
           >
             Inspect
           </button>
@@ -192,21 +209,21 @@ export function AppDetailShellPage() {
       {completedBanner && !pollingDeploymentId && (
         <div
           role="status"
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-md border border-hairline border-l-2 bg-subtle px-3.5 py-2.5 text-xs text-ink ${
             completedBanner.status === "succeeded"
-              ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-200"
-              : "border-rose-500/40 bg-rose-950/40 text-rose-200"
+              ? "border-l-[var(--status-healthy)]"
+              : "border-l-[var(--status-critical)]"
           }`}
         >
           <div className="flex items-center gap-2">
             {completedBanner.status === "succeeded" ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-healthy)]" strokeWidth={2} />
             ) : (
-              <XCircle className="h-4 w-4 text-rose-400" />
+              <XCircle className="h-3.5 w-3.5 text-[var(--status-critical)]" strokeWidth={2} />
             )}
             <span>
               {completedBanner.action} {completedBanner.status} (
-              <span className="font-mono">{completedBanner.deploymentId.slice(0, 8)}</span>)
+              <span className="ui-mono-id">{completedBanner.deploymentId.slice(0, 8)}</span>)
               {completedBanner.errorSummary ? `: ${completedBanner.errorSummary}` : ""}
             </span>
           </div>
@@ -214,14 +231,14 @@ export function AppDetailShellPage() {
             <button
               type="button"
               onClick={() => handleInspectDeployment(completedBanner.deploymentId)}
-              className="font-medium underline"
+              className="font-medium text-[var(--status-info-text)] underline-offset-2 hover:underline"
             >
               Inspect deployment
             </button>
             <button
               type="button"
               onClick={() => setCompletedBanner(null)}
-              className="opacity-70 hover:opacity-100"
+              className="text-ink-muted transition-colors hover:text-ink"
             >
               Dismiss
             </button>
@@ -229,27 +246,35 @@ export function AppDetailShellPage() {
         </div>
       )}
 
-      <div className="border-b border-slate-800">
-        <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="Application sections">
-          {TABS.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                aria-selected={isActive}
-                onClick={() => selectTab(tab.id)}
-                className={`whitespace-nowrap border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
-                  isActive
-                    ? "border-sky-400 text-sky-300"
-                    : "border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </nav>
+      <div
+        role="tablist"
+        aria-label="Application sections"
+        className="flex items-center gap-1 overflow-x-auto border-b border-hairline"
+      >
+        {TABS.map((tab, index) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[index] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              tabIndex={isActive ? 0 : -1}
+              onClick={() => selectTab(tab.id)}
+              onKeyDown={(ev) => handleTabKeyDown(ev, index)}
+              className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                isActive
+                  ? "border-accent text-ink"
+                  : "border-transparent text-ink-secondary hover:border-strong hover:text-ink"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
       {activeTab === "overview" && (
