@@ -71,9 +71,9 @@ export function RegisterAppDrawer({
       subtitle="Validate and register hub-app.yaml alongside compose.yaml."
       drawer
     >
-      <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-sky-500/30 bg-sky-950/30 p-3 text-xs text-sky-200">
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-        <p>
+      <div className="mb-4 flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-info)] bg-subtle p-3 text-xs text-ink-secondary">
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-info)]" strokeWidth={1.75} />
+        <p className="leading-relaxed">
           Registration validates the manifest and Compose file statically. It never
           automatically builds, deploys, or exposes the application on ingress.
         </p>
@@ -83,7 +83,7 @@ export function RegisterAppDrawer({
         {error != null && <ProblemAlert error={error} />}
 
         <div>
-          <label htmlFor="reg-manifest" className="mb-1.5 block text-xs font-medium text-slate-300">
+          <label htmlFor="reg-manifest" className="ui-label">
             hub-app.yaml
           </label>
           <textarea
@@ -94,12 +94,12 @@ export function RegisterAppDrawer({
             onChange={(ev) => setManifestYaml(ev.target.value)}
             placeholder={MANIFEST_PLACEHOLDER}
             spellCheck={false}
-            className="w-full rounded-md border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+            className="ui-input p-3 font-mono text-xs leading-relaxed"
           />
         </div>
 
         <div>
-          <label htmlFor="reg-compose" className="mb-1.5 block text-xs font-medium text-slate-300">
+          <label htmlFor="reg-compose" className="ui-label">
             compose.yaml
           </label>
           <textarea
@@ -110,23 +110,15 @@ export function RegisterAppDrawer({
             onChange={(ev) => setComposeYaml(ev.target.value)}
             placeholder={COMPOSE_PLACEHOLDER}
             spellCheck={false}
-            className="w-full rounded-md border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+            className="ui-input p-3 font-mono text-xs leading-relaxed"
           />
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-800 pt-4">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
-          >
+        <div className="flex items-center justify-end gap-2 border-t border-hairline pt-4">
+          <button type="button" onClick={onClose} className="ui-btn-secondary">
             Cancel
           </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="rounded-md bg-sky-500 px-4 py-2 text-xs font-medium text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
-          >
+          <button type="submit" disabled={submitting} className="ui-btn-primary">
             {submitting ? "Validating…" : "Register app"}
           </button>
         </div>

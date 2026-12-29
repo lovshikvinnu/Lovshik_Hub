@@ -373,7 +373,7 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
     expect(routePut).toEqual({ enabled: true, subdomain: "akira-web" });
 
     // Switch to Ports tab
-    await user.click(screen.getByRole("button", { name: "Ports" }));
+    await user.click(screen.getByRole("tab", { name: "Ports" }));
     expect(await screen.findByText("metrics")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Approve" }));
     const hostPortInput = screen.getByLabelText(/Host port/i);

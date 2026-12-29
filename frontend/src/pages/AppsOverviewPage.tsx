@@ -6,6 +6,7 @@ import { appsApi } from "../api/endpoints";
 import type { AppSummary } from "../api/types";
 import { CursorLoadMore } from "../components/CursorLoadMore";
 import { EmptyState } from "../components/EmptyState";
+import { PageHeader } from "../components/PageHeader";
 import { ProblemAlert } from "../components/ProblemAlert";
 import { StateBadge } from "../components/StateBadge";
 import { RegisterAppDrawer } from "./RegisterAppDrawer";
@@ -71,67 +72,66 @@ export function AppsOverviewPage() {
   }, [allApps, search, stateFilter]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">Applications</h1>
-          <p className="text-xs text-slate-400">
-            Registered services managed by Lovshik Hub.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setDrawerOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3.5 py-2 text-xs font-medium text-slate-950 transition hover:bg-sky-400"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Register App
-        </button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Applications"
+        description="Registered services managed by Lovshik Hub."
+        actions={
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="ui-btn-primary"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+            Register App
+          </button>
+        }
+      />
 
       <section aria-label="Application summary metrics" className="space-y-1.5">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <div className="ui-panel flex flex-wrap items-center divide-x divide-hairline overflow-hidden text-xs">
           {[
-            { label: "Registered", value: kpis.registered, tone: "text-slate-100" },
-            { label: "Running Healthy", value: kpis.runningHealthy, tone: "text-emerald-300" },
-            { label: "Degraded / Failed", value: kpis.degradedOrFailed, tone: "text-rose-300" },
-            { label: "Stopped", value: kpis.stopped, tone: "text-slate-300" },
-            { label: "Routed", value: kpis.routed, tone: "text-sky-300" },
-          ].map((card) => (
-            <div
-              key={card.label}
-              className="rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-3"
-            >
-              <div className="text-[11px] font-medium text-slate-400">{card.label}</div>
-              <div className={`mt-1 text-2xl font-semibold tabular-nums ${card.tone}`}>
-                {card.value}
-              </div>
+            { label: "Registered", value: kpis.registered, dot: "bg-[var(--status-neutral)]" },
+            { label: "Running Healthy", value: kpis.runningHealthy, dot: "bg-[var(--status-healthy)]" },
+            { label: "Degraded / Failed", value: kpis.degradedOrFailed, dot: "bg-[var(--status-critical)]" },
+            { label: "Stopped", value: kpis.stopped, dot: "bg-[var(--status-neutral)]" },
+            { label: "Routed", value: kpis.routed, dot: "bg-[var(--status-info)]" },
+          ].map((item) => (
+            <div key={item.label} className="flex items-center gap-2 px-4 py-2.5">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.dot}`} aria-hidden="true" />
+              <span className="text-ink-secondary">{item.label}</span>
+              <span className="font-mono text-xs font-medium text-ink tabular-nums">
+                {item.value}
+              </span>
             </div>
           ))}
         </div>
         {query.hasNextPage && (
-          <p className="text-[11px] text-amber-300/80">
+          <p className="text-[11px] text-[#e5d08a]">
             Counts reflect loaded pages only. Load more to include remaining applications.
           </p>
         )}
       </section>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative min-w-[220px] flex-1">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-muted"
+            strokeWidth={1.75}
+          />
           <input
             type="search"
             value={search}
             onChange={(ev) => setSearch(ev.target.value)}
             placeholder="Filter by app ID, name, or subdomain…"
-            className="w-full rounded-md border border-slate-800 bg-slate-900 py-2 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+            className="ui-input py-1.5 pl-8 text-xs"
           />
         </div>
         <select
           aria-label="Filter by actual state"
           value={stateFilter}
           onChange={(ev) => setStateFilter(ev.target.value)}
-          className="rounded-md border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+          className="ui-input w-auto py-1.5 text-xs"
         >
           <option value="all">All states</option>
           <option value="registered">Registered</option>
@@ -146,72 +146,81 @@ export function AppsOverviewPage() {
       {query.error != null && <ProblemAlert error={query.error} />}
 
       {query.isLoading ? (
-        <div className="py-12 text-center text-sm text-slate-400">Loading applications…</div>
+        <div className="py-12 text-center text-xs text-ink-secondary">Loading applications…</div>
       ) : allApps.length === 0 ? (
         <EmptyState
-          icon={<Boxes className="h-5 w-5" />}
+          icon={<Boxes className="h-5 w-5" strokeWidth={1.5} />}
           title="No applications registered"
           description="Register your first hub-app.yaml and compose.yaml pair to inspect and manage its lifecycle."
           action={
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              className="rounded-md bg-sky-500 px-3.5 py-2 text-xs font-medium text-slate-950 hover:bg-sky-400"
+              className="ui-btn-primary"
             >
               Register App
             </button>
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
+        <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
+              <thead className="border-b border-hairline bg-subtle">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Application</th>
-                  <th className="px-4 py-3 font-medium">Source</th>
-                  <th className="px-4 py-3 font-medium">Desired</th>
-                  <th className="px-4 py-3 font-medium">Actual</th>
-                  <th className="px-4 py-3 font-medium">Ingress</th>
-                  <th className="px-4 py-3 font-medium">Updated</th>
+                  <th className="ui-th">Application</th>
+                  <th className="ui-th">Source</th>
+                  <th className="ui-th">Desired</th>
+                  <th className="ui-th">Actual</th>
+                  <th className="ui-th">Ingress</th>
+                  <th className="ui-th">Updated</th>
+                  <th className="ui-th text-right">Details</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-hairline">
                 {filteredApps.map((app) => (
-                  <tr key={app.app_id} className="transition hover:bg-slate-800/30">
-                    <td className="px-4 py-3">
+                  <tr key={app.app_id} className="transition-colors hover:bg-subtle">
+                    <td className="ui-td">
                       <Link
                         to={`/apps/${encodeURIComponent(app.app_id)}`}
-                        className="font-medium text-sky-300 hover:text-sky-200"
+                        className="font-medium text-ink transition-colors hover:text-[#9cc3f8]"
                       >
                         {app.name}
                       </Link>
-                      <div className="font-mono text-[11px] text-slate-500">{app.app_id}</div>
+                      <div className="ui-mono-id text-[11px] text-ink-muted">{app.app_id}</div>
                     </td>
-                    <td className="px-4 py-3 font-mono uppercase text-slate-300">
+                    <td className="ui-td font-mono text-[11px] uppercase text-ink-secondary">
                       {app.source_type}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="ui-td">
                       <StateBadge value={app.desired_state} />
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="ui-td">
                       <StateBadge value={app.actual_state} />
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="ui-td">
                       {app.routing_enabled && app.subdomain ? (
                         <Link
                           to="/routes"
-                          className="inline-flex items-center gap-1 font-mono text-emerald-300 hover:text-emerald-200"
+                          className="inline-flex items-center gap-1 font-mono text-[11px] text-[#9cc3f8] transition-colors hover:text-ink"
                         >
-                          <Globe className="h-3 w-3" />
+                          <Globe className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                           {app.subdomain}
                         </Link>
                       ) : (
-                        <span className="text-slate-500">Disabled</span>
+                        <span className="text-ink-muted">Disabled</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-400 tabular-nums">
+                    <td className="ui-td text-ink-secondary tabular-nums">
                       {formatTimestamp(app.updated_at)}
+                    </td>
+                    <td className="ui-td text-right">
+                      <Link
+                        to={`/apps/${encodeURIComponent(app.app_id)}`}
+                        className="text-[11px] font-medium text-ink-secondary transition-colors hover:text-ink"
+                      >
+                        Open →
+                      </Link>
                     </td>
                   </tr>
                 ))}
@@ -219,16 +228,18 @@ export function AppsOverviewPage() {
             </table>
           </div>
           {filteredApps.length === 0 && (
-            <div className="py-8 text-center text-xs text-slate-500">
+            <div className="border-t border-hairline py-8 text-center text-xs text-ink-muted">
               No loaded applications match your filter.
             </div>
           )}
-          <CursorLoadMore
-            hasMore={Boolean(query.hasNextPage)}
-            loading={query.isFetchingNextPage}
-            onLoadMore={() => void query.fetchNextPage()}
-            loadedCount={allApps.length}
-          />
+          <div className="border-t border-hairline">
+            <CursorLoadMore
+              hasMore={Boolean(query.hasNextPage)}
+              loading={query.isFetchingNextPage}
+              onLoadMore={() => void query.fetchNextPage()}
+              loadedCount={allApps.length}
+            />
+          </div>
         </div>
       )}
 

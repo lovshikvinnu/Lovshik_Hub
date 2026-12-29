@@ -92,57 +92,60 @@ export function DeploymentsTab({
       {listQuery.error != null && <ProblemAlert error={listQuery.error} />}
 
       {listQuery.isLoading ? (
-        <div className="py-12 text-center text-sm text-slate-400">Loading deployments…</div>
+        <div className="py-12 text-center text-xs text-ink-secondary">Loading deployments…</div>
       ) : items.length === 0 ? (
         <EmptyState
-          icon={<History className="h-5 w-5" />}
+          icon={<History className="h-5 w-5" strokeWidth={1.5} />}
           title="No deployments yet"
           description="Trigger Deploy from the Overview tab to create the first deployment provenance record."
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
+        <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
+              <thead className="border-b border-hairline bg-subtle">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Action</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  <th className="px-4 py-3 font-medium">Revision</th>
-                  <th className="px-4 py-3 font-medium">Failure</th>
-                  <th className="px-4 py-3 font-medium">Created</th>
-                  <th className="px-4 py-3 font-medium">Finished</th>
-                  <th className="px-4 py-3 text-right font-medium">Actions</th>
+                  <th className="ui-th">Action</th>
+                  <th className="ui-th">Status</th>
+                  <th className="ui-th">Revision</th>
+                  <th className="ui-th">Failure</th>
+                  <th className="ui-th">Created</th>
+                  <th className="ui-th">Finished</th>
+                  <th className="ui-th text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-hairline">
                 {items.map((dep) => (
                   <tr
                     key={dep.id}
-                    className="cursor-pointer transition hover:bg-slate-800/30"
+                    className="cursor-pointer transition-colors hover:bg-subtle"
                     onClick={() => setSelectedId(dep.id)}
                   >
-                    <td className="px-4 py-3">
+                    <td className="ui-td">
                       <StateBadge value={dep.action} />
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="ui-td">
                       <StateBadge value={dep.status} />
                     </td>
-                    <td className="px-4 py-3 font-mono text-slate-300" title={dep.source_revision ?? ""}>
+                    <td
+                      className="ui-td ui-mono-id text-ink-secondary"
+                      title={dep.source_revision ?? ""}
+                    >
                       {dep.source_revision ? dep.source_revision.slice(0, 12) : "—"}
                     </td>
-                    <td className="px-4 py-3 text-rose-300/90">
+                    <td className="ui-td text-[#f2a2a2]">
                       {dep.failure_phase || dep.error_code
                         ? `${dep.failure_phase ?? "error"} / ${dep.error_code ?? ""}`
                         : "—"}
                     </td>
-                    <td className="px-4 py-3 text-slate-400 tabular-nums">
+                    <td className="ui-td text-ink-secondary tabular-nums">
                       {formatTs(dep.created_at)}
                     </td>
-                    <td className="px-4 py-3 text-slate-400 tabular-nums">
+                    <td className="ui-td text-ink-secondary tabular-nums">
                       {formatTs(dep.finished_at)}
                     </td>
                     <td
-                      className="px-4 py-3 text-right"
+                      className="ui-td text-right"
                       onClick={(ev) => ev.stopPropagation()}
                     >
                       {dep.status === "succeeded" && (
@@ -150,9 +153,9 @@ export function DeploymentsTab({
                           type="button"
                           disabled={isDeploymentActive}
                           onClick={() => setRollbackTarget(dep)}
-                          className="inline-flex items-center gap-1 rounded border border-violet-500/40 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-900/30 disabled:opacity-40"
+                          className="ui-btn-secondary py-1 text-[11px]"
                         >
-                          <RotateCcw className="h-3 w-3" />
+                          <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
                           Rollback
                         </button>
                       )}
@@ -162,12 +165,14 @@ export function DeploymentsTab({
               </tbody>
             </table>
           </div>
-          <CursorLoadMore
-            hasMore={Boolean(listQuery.hasNextPage)}
-            loading={listQuery.isFetchingNextPage}
-            onLoadMore={() => void listQuery.fetchNextPage()}
-            loadedCount={items.length}
-          />
+          <div className="border-t border-hairline">
+            <CursorLoadMore
+              hasMore={Boolean(listQuery.hasNextPage)}
+              loading={listQuery.isFetchingNextPage}
+              onLoadMore={() => void listQuery.fetchNextPage()}
+              loadedCount={items.length}
+            />
+          </div>
         </div>
       )}
 
@@ -179,7 +184,7 @@ export function DeploymentsTab({
         drawer
       >
         {detailQuery.isLoading ? (
-          <div className="py-8 text-center text-xs text-slate-400">Loading deployment…</div>
+          <div className="py-8 text-center text-xs text-ink-secondary">Loading deployment…</div>
         ) : detailQuery.error != null ? (
           <ProblemAlert error={detailQuery.error} />
         ) : detail ? (
@@ -194,86 +199,116 @@ export function DeploymentsTab({
                   type="button"
                   disabled={isDeploymentActive}
                   onClick={() => setRollbackTarget(detail)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-violet-500/40 px-3 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-900/30 disabled:opacity-40"
+                  className="ui-btn-secondary"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
                   Rollback to this deployment
                 </button>
               )}
             </div>
 
             {(detail.failure_phase || detail.error_code || detail.error_summary) && (
-              <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 p-3 text-rose-100">
-                <div className="font-medium">
+              <div className="rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle p-3 text-xs">
+                <div className="font-mono text-[11px] font-medium text-[#f2a2a2]">
                   Failure: {detail.failure_phase ?? "unknown"} ({detail.error_code ?? "error"})
                 </div>
-                {detail.error_summary && <p className="mt-1 opacity-90">{detail.error_summary}</p>}
+                {detail.error_summary && (
+                  <p className="mt-1 text-ink-secondary">{detail.error_summary}</p>
+                )}
               </div>
             )}
 
-            <div className="grid gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-2">
-              <div>
-                <div className="text-[11px] text-slate-500">source_revision</div>
-                <div className="break-all font-mono text-slate-200">
-                  {detail.source_revision ?? "—"}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500">rollback_of_deployment_id</div>
-                <div className="break-all font-mono text-slate-200">
-                  {detail.rollback_of_deployment_id ?? "—"}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500">manifest_sha256</div>
-                <div className="break-all font-mono text-[11px] text-slate-300">
-                  {detail.manifest_sha256}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500">compose_sha256</div>
-                <div className="break-all font-mono text-[11px] text-slate-300">
-                  {detail.compose_sha256}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500">override_sha256</div>
-                <div className="break-all font-mono text-[11px] text-slate-300">
-                  {detail.override_sha256 ?? "—"}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500">config_override_version</div>
-                <div className="font-mono text-slate-200">
-                  {overrideVer !== undefined && overrideVer !== null ? `v${String(overrideVer)}` : "none"}
-                  {overrideSha ? ` (${String(overrideSha).slice(0, 12)})` : ""}
-                </div>
-              </div>
-              {clampedFields.length > 0 && (
-                <div className="sm:col-span-2">
-                  <div className="text-[11px] text-amber-400">clamped_fields</div>
-                  <div className="font-mono text-amber-200">{clampedFields.join(", ")}</div>
-                </div>
-              )}
+            <div className="overflow-hidden rounded-md border border-hairline bg-canvas">
+              <table className="w-full text-left text-xs">
+                <tbody className="divide-y divide-hairline">
+                  <tr>
+                    <th className="w-44 px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
+                      source_revision
+                    </th>
+                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink tabular-nums">
+                      {detail.source_revision ?? "—"}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
+                      rollback_of_deployment_id
+                    </th>
+                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink tabular-nums">
+                      {detail.rollback_of_deployment_id ?? "—"}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
+                      manifest_sha256
+                    </th>
+                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink-secondary tabular-nums">
+                      {detail.manifest_sha256}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
+                      compose_sha256
+                    </th>
+                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink-secondary tabular-nums">
+                      {detail.compose_sha256}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
+                      override_sha256
+                    </th>
+                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink-secondary tabular-nums">
+                      {detail.override_sha256 ?? "—"}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
+                      config_override_version
+                    </th>
+                    <td className="px-3.5 py-2 font-mono text-[11px] text-ink tabular-nums">
+                      {overrideVer !== undefined && overrideVer !== null
+                        ? `v${String(overrideVer)}`
+                        : "none"}
+                      {overrideSha ? ` (${String(overrideSha).slice(0, 12)})` : ""}
+                    </td>
+                  </tr>
+                  {clampedFields.length > 0 && (
+                    <tr>
+                      <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-[#e5d08a]">
+                        clamped_fields
+                      </th>
+                      <td className="px-3.5 py-2 font-mono text-[11px] text-[#e5d08a]">
+                        {clampedFields.join(", ")}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
 
             <div>
-              <h3 className="mb-1.5 font-semibold text-slate-200">Image Tags</h3>
-              <pre className="overflow-x-auto rounded-md border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
+              <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+                Image Tags
+              </h3>
+              <pre className="overflow-x-auto rounded-md border border-hairline bg-canvas p-3 font-mono text-[11px] leading-relaxed text-ink">
                 {JSON.stringify(detail.image_tags, null, 2)}
               </pre>
             </div>
 
             <div>
-              <h3 className="mb-1.5 font-semibold text-slate-200">Effective Config Snapshot</h3>
-              <pre className="overflow-x-auto rounded-md border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
+              <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+                Effective Config Snapshot
+              </h3>
+              <pre className="overflow-x-auto rounded-md border border-hairline bg-canvas p-3 font-mono text-[11px] leading-relaxed text-ink">
                 {JSON.stringify(detail.effective_config, null, 2)}
               </pre>
             </div>
 
             <div>
-              <h3 className="mb-1.5 font-semibold text-slate-200">Log Tail</h3>
-              <pre className="max-h-72 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200 whitespace-pre-wrap">
+              <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+                Log Tail
+              </h3>
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-hairline bg-canvas p-3 font-mono text-[11px] leading-relaxed text-ink">
                 {detail.log_tail || "No log tail recorded."}
               </pre>
             </div>
@@ -287,16 +322,16 @@ export function DeploymentsTab({
         title="Confirm Explicit Rollback"
         subtitle={rollbackTarget ? `Target deployment ${rollbackTarget.id}` : undefined}
       >
-        <p className="text-xs text-slate-300">
-          Rollback creates a <strong>new deployment record</strong> pinning the target deployment’s
-          source revision and immutable image tags. Lovshik Hub never runs rollback automatically on
-          failure.
+        <p className="text-xs leading-relaxed text-ink-secondary">
+          Rollback creates a <strong className="font-medium text-ink">new deployment record</strong>{" "}
+          pinning the target deployment’s source revision and immutable image tags. Lovshik Hub never
+          runs rollback automatically on failure.
         </p>
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="mt-5 flex justify-end gap-2 border-t border-hairline pt-3.5">
           <button
             type="button"
             onClick={() => setRollbackTarget(null)}
-            className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            className="ui-btn-secondary"
           >
             Cancel
           </button>
@@ -304,7 +339,7 @@ export function DeploymentsTab({
             type="button"
             disabled={submitting}
             onClick={() => void confirmRollback()}
-            className="rounded-md bg-violet-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-violet-400 disabled:opacity-50"
+            className="ui-btn-primary"
           >
             {submitting ? "Starting…" : "Confirm rollback"}
           </button>

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Archive, CheckCircle2, ShieldAlert, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
 import { backupsApi } from "../../api/endpoints";
 import type { AppDetail, BackupResponse } from "../../api/types";
 import { Modal } from "../../components/Modal";
@@ -168,60 +168,72 @@ export function BackupsTab({ app }: { app: AppDetail }) {
       {actionError != null && <ProblemAlert error={actionError} />}
       {hooksQuery.error != null && <ProblemAlert error={hooksQuery.error} />}
       {notice && (
-        <div className="flex items-center justify-between rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-4 py-2 text-emerald-200">
+        <div
+          role="status"
+          className="flex items-center justify-between rounded-md border border-hairline border-l-2 border-l-[var(--status-healthy)] bg-subtle px-3.5 py-2 text-ink"
+        >
           <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-healthy)]" strokeWidth={2} />
             {notice}
           </span>
-          <button type="button" onClick={() => setNotice(null)} className="opacity-70 hover:opacity-100">
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-ink-muted transition-colors hover:text-ink"
+          >
             Dismiss
           </button>
         </div>
       )}
 
       {/* Backup Volumes & Action */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Archive className="h-4 w-4 text-sky-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Backup Volumes</h2>
-          </div>
+      <section className="ui-panel overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline bg-subtle px-4 py-2.5">
+          <h2 className="text-xs font-semibold text-ink">Backup Volumes</h2>
           <button
             type="button"
             disabled={Boolean(hookBlockedReason) || backupNowMutation.isPending}
             onClick={() => backupNowMutation.mutate()}
-            className="rounded-md bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+            className="ui-btn-primary py-1 text-[11px]"
           >
             Backup App Now
           </button>
         </div>
         {hookBlockedReason && (
-          <p className="mt-2 text-[11px] text-amber-300">{hookBlockedReason}</p>
+          <div className="border-b border-hairline border-l-2 border-l-[var(--status-warning)] bg-canvas px-4 py-2 text-[11px] text-[#e5d08a]">
+            {hookBlockedReason}
+          </div>
         )}
         {hooksData && hooksData.backup_volumes.length > 0 ? (
-          <ul className="mt-3 grid gap-2 sm:grid-cols-2">
-            {hooksData.backup_volumes.map((v) => (
-              <li
-                key={v.volume}
-                className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/50 px-3 py-2 font-mono text-[11px]"
-              >
-                <span className="text-slate-100">{v.volume}</span>
-                <span className="text-slate-400">{v.mount_path}</span>
-              </li>
-            ))}
-          </ul>
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-hairline">
+              <tr>
+                <th className="ui-th">Volume</th>
+                <th className="ui-th">Mount Path</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-hairline font-mono text-[11px]">
+              {hooksData.backup_volumes.map((v) => (
+                <tr key={v.volume} className="hover:bg-subtle">
+                  <td className="px-4 py-2 text-ink">{v.volume}</td>
+                  <td className="px-4 py-2 text-ink-secondary">{v.mount_path}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         ) : (
-          <p className="mt-2 text-slate-500">No persistent volumes marked with backup: true.</p>
+          <p className="px-4 py-4 text-ink-muted">
+            No persistent volumes marked with backup: true.
+          </p>
         )}
-      </div>
+      </section>
 
       {/* Pre-Backup Hook Approval */}
       {hooksData && (
-        <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <section className="ui-panel overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-2.5">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-sky-400" />
-              <h2 className="text-sm font-semibold text-slate-100">Pre-Backup Hook Approval</h2>
+              <h2 className="text-xs font-semibold text-ink">Pre-Backup Hook Approval</h2>
               {hooksData.strategy && <StateBadge value={hooksData.strategy} />}
             </div>
             <div className="flex items-center gap-2">
@@ -230,7 +242,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                   <button
                     type="button"
                     onClick={() => setApproveOpen(true)}
-                    className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500"
+                    className="ui-btn-primary py-1 text-[11px]"
                   >
                     Approve Hook
                   </button>
@@ -239,7 +251,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                 <button
                   type="button"
                   onClick={() => setRevokeOpen(true)}
-                  className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 font-medium text-rose-200 hover:bg-rose-500/20"
+                  className="ui-btn-danger py-1 text-[11px]"
                 >
                   Revoke Approval
                 </button>
@@ -247,119 +259,137 @@ export function BackupsTab({ app }: { app: AppDetail }) {
             </div>
           </div>
 
-          {hooksData.hook_validation_error && (
-            <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 text-rose-200">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <span>{hooksData.hook_validation_error}</span>
-            </div>
-          )}
+          <div className="space-y-3 p-4">
+            {hooksData.hook_validation_error && (
+              <div className="flex items-start gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle p-3 text-[#f2a2a2]">
+                <ShieldAlert
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-critical)]"
+                  strokeWidth={1.75}
+                />
+                <span>{hooksData.hook_validation_error}</span>
+              </div>
+            )}
 
-          {hooksData.drift_detected && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-amber-200"
-            >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-              <div>
-                <div className="font-semibold">Drift Detected</div>
-                <div className="mt-1 font-mono text-[11px]">
-                  Approved SHA: {hooksData.active_approval?.hook_spec_sha256 ?? "—"}
-                </div>
-                <div className="font-mono text-[11px]">
-                  Manifest SHA: {hooksData.pre_backup_hook?.hook_spec_sha256 ?? "invalid"}
+            {hooksData.drift_detected && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle p-3 text-[#e5d08a]"
+              >
+                <AlertTriangle
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]"
+                  strokeWidth={1.75}
+                />
+                <div className="min-w-0 space-y-1">
+                  <div className="font-semibold">Drift Detected</div>
+                  <div className="break-all font-mono text-[11px] text-ink-secondary">
+                    Approved SHA: {hooksData.active_approval?.hook_spec_sha256 ?? "—"}
+                  </div>
+                  <div className="break-all font-mono text-[11px] text-ink-secondary">
+                    Manifest SHA: {hooksData.pre_backup_hook?.hook_spec_sha256 ?? "invalid"}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {hooksData.pre_backup_hook ? (
-            <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 font-mono text-[11px]">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-slate-400">service:</span>
-                <span className="text-slate-100">{hooksData.pre_backup_hook.service}</span>
-                <span className="text-slate-400">timeout:</span>
-                <span className="text-slate-100">{hooksData.pre_backup_hook.timeout_s}s</span>
-                {hooksData.pre_backup_hook.allowlisted && (
-                  <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-sans text-[10px] text-emerald-300">
-                    allowlisted
+            {hooksData.pre_backup_hook ? (
+              <div className="space-y-2 rounded-md border border-hairline bg-canvas p-3 font-mono text-[11px]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>
+                    <span className="text-ink-muted">service: </span>
+                    <span className="text-ink">{hooksData.pre_backup_hook.service}</span>
                   </span>
-                )}
-              </div>
-              <div>
-                <span className="text-slate-400">executable: </span>
-                <span className="text-sky-300">{hooksData.pre_backup_hook.executable}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-slate-400">args:</span>
-                {hooksData.pre_backup_hook.args.map((arg, idx) => (
-                  <span
-                    key={`${idx}-${arg}`}
-                    className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200"
-                  >
-                    {arg}
+                  <span className="tabular-nums">
+                    <span className="text-ink-muted">timeout: </span>
+                    <span className="text-ink">{hooksData.pre_backup_hook.timeout_s}s</span>
                   </span>
-                ))}
-              </div>
-              {hooksData.pre_backup_hook.working_dir && (
+                  {hooksData.pre_backup_hook.allowlisted && (
+                    <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 font-sans text-[10px] leading-none text-[#9bdba9]">
+                      allowlisted
+                    </span>
+                  )}
+                </div>
                 <div>
-                  <span className="text-slate-400">working_dir: </span>
-                  <span className="text-slate-200">{hooksData.pre_backup_hook.working_dir}</span>
+                  <span className="text-ink-muted">executable: </span>
+                  <span className="text-[#9cc3f8]">{hooksData.pre_backup_hook.executable}</span>
                 </div>
-              )}
-              <div className="break-all">
-                <span className="text-slate-400">sha256: </span>
-                <span className="text-slate-200">{hooksData.pre_backup_hook.hook_spec_sha256}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-ink-muted">args:</span>
+                  {hooksData.pre_backup_hook.args.map((arg, idx) => (
+                    <span
+                      key={`${idx}-${arg}`}
+                      className="rounded border border-hairline bg-surface px-1.5 py-0.5 text-ink"
+                    >
+                      {arg}
+                    </span>
+                  ))}
+                </div>
+                {hooksData.pre_backup_hook.working_dir && (
+                  <div>
+                    <span className="text-ink-muted">working_dir: </span>
+                    <span className="text-ink">{hooksData.pre_backup_hook.working_dir}</span>
+                  </div>
+                )}
+                <div className="break-all">
+                  <span className="text-ink-muted">sha256: </span>
+                  <span className="text-ink-secondary">
+                    {hooksData.pre_backup_hook.hook_spec_sha256}
+                  </span>
+                </div>
               </div>
-            </div>
-          ) : (
-            !hooksData.hook_validation_error && (
-              <p className="text-slate-500">No pre_backup_hook declared in hub-app.yaml.</p>
-            )
-          )}
-        </div>
+            ) : (
+              !hooksData.hook_validation_error && (
+                <p className="text-ink-muted">No pre_backup_hook declared in hub-app.yaml.</p>
+              )
+            )}
+          </div>
+        </section>
       )}
 
       {/* App Backups Table */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-        <h2 className="text-sm font-semibold text-slate-100">Application Backups</h2>
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full text-left text-[11px]">
-            <thead className="border-b border-slate-800 text-slate-400">
+      <section className="ui-panel overflow-hidden">
+        <div className="border-b border-hairline bg-subtle px-4 py-2.5">
+          <h2 className="text-xs font-semibold text-ink">Application Backups</h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-hairline bg-subtle">
               <tr>
-                <th className="py-1.5 pr-3">Created</th>
-                <th className="py-1.5 pr-3">Status</th>
-                <th className="py-1.5 pr-3">Snapshot</th>
-                <th className="py-1.5 pr-3">Size</th>
-                <th className="py-1.5 pr-3">Hook</th>
-                <th className="py-1.5">Actions</th>
+                <th className="ui-th">Created</th>
+                <th className="ui-th">Status</th>
+                <th className="ui-th">Snapshot</th>
+                <th className="ui-th">Size</th>
+                <th className="ui-th">Hook</th>
+                <th className="ui-th text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-hairline">
               {backups.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-4 text-center text-slate-500">
+                  <td colSpan={6} className="px-4 py-6 text-center text-ink-muted">
                     No backups yet for {app.app_id}.
                   </td>
                 </tr>
               ) : (
                 backups.map((b) => (
-                  <tr key={b.id}>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                  <tr key={b.id} className="hover:bg-subtle">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {new Date(b.created_at).toLocaleString()}
                     </td>
-                    <td className="py-2 pr-3">
+                    <td className="ui-td">
                       <StateBadge value={b.status} />
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id text-ink">
                       {b.restic_snapshot_id ? b.restic_snapshot_id.slice(0, 12) : "—"}
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">{formatBytes(b.size_bytes)}</td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
+                      {formatBytes(b.size_bytes)}
+                    </td>
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {b.hook_executed ? `exit ${b.hook_exit_code ?? "?"}` : "—"}
                     </td>
-                    <td className="py-2">
+                    <td className="ui-td text-right">
                       {b.status === "succeeded" ? (
-                        <div className="flex gap-1.5">
+                        <div className="inline-flex gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
@@ -367,7 +397,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                               setRestoreMode("drill");
                               setRestoreReason("");
                             }}
-                            className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-200"
+                            className="ui-btn-secondary py-1 text-[11px]"
                           >
                             Drill
                           </button>
@@ -383,7 +413,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                               setStopAppFirst(false);
                               setSkipSafetyBackup(false);
                             }}
-                            className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-rose-200"
+                            className="ui-btn-danger py-1 text-[11px]"
                           >
                             Live Restore
                           </button>
@@ -398,50 +428,52 @@ export function BackupsTab({ app }: { app: AppDetail }) {
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       {/* App Restores */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-        <h2 className="text-sm font-semibold text-slate-100">Application Restore Jobs</h2>
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full text-left text-[11px]">
-            <thead className="border-b border-slate-800 text-slate-400">
+      <section className="ui-panel overflow-hidden">
+        <div className="border-b border-hairline bg-subtle px-4 py-2.5">
+          <h2 className="text-xs font-semibold text-ink">Application Restore Jobs</h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-hairline bg-subtle">
               <tr>
-                <th className="py-1.5 pr-3">Created</th>
-                <th className="py-1.5 pr-3">Mode</th>
-                <th className="py-1.5 pr-3">Backup</th>
-                <th className="py-1.5 pr-3">Status</th>
-                <th className="py-1.5">Reason</th>
+                <th className="ui-th">Created</th>
+                <th className="ui-th">Mode</th>
+                <th className="ui-th">Backup</th>
+                <th className="ui-th">Status</th>
+                <th className="ui-th">Reason</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-hairline">
               {restores.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-4 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-6 text-center text-ink-muted">
                     No restore jobs yet.
                   </td>
                 </tr>
               ) : (
                 restores.map((r) => (
-                  <tr key={r.id}>
-                    <td className="py-2 pr-3 font-mono text-slate-300">
+                  <tr key={r.id} className="hover:bg-subtle">
+                    <td className="ui-td ui-mono-id text-ink-secondary">
                       {new Date(r.created_at).toLocaleString()}
                     </td>
-                    <td className="py-2 pr-3">
+                    <td className="ui-td">
                       <StateBadge value={r.mode} />
                     </td>
-                    <td className="py-2 pr-3 font-mono text-slate-300">{r.backup_id.slice(0, 8)}</td>
-                    <td className="py-2 pr-3">
+                    <td className="ui-td ui-mono-id text-ink">{r.backup_id.slice(0, 8)}</td>
+                    <td className="ui-td">
                       <StateBadge value={r.status} />
                     </td>
-                    <td className="py-2 text-slate-300">{r.reason}</td>
+                    <td className="ui-td text-ink-secondary">{r.reason}</td>
                   </tr>
                 ))
               )}
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       {/* Approve Hook Modal */}
       <Modal
@@ -450,33 +482,32 @@ export function BackupsTab({ app }: { app: AppDetail }) {
         subtitle="Approves the exact canonical SHA-256 of the current manifest hook."
         onClose={() => setApproveOpen(false)}
       >
-        <div className="space-y-3 text-xs">
-          <div className="break-all rounded border border-slate-700 bg-slate-950 p-2 font-mono text-[11px] text-slate-200">
+        <div className="space-y-4 text-xs">
+          <div className="break-all rounded-md border border-hairline bg-canvas p-2.5 font-mono text-[11px] text-ink">
             {hooksData?.pre_backup_hook?.hook_spec_sha256}
           </div>
-          <label className="block">
-            <span className="text-slate-300">Approval reason (required)</span>
+          <div>
+            <label htmlFor="approve-hook-reason" className="ui-label">
+              Approval reason (required)
+            </label>
             <input
+              id="approve-hook-reason"
               type="text"
               aria-label="Approval reason"
               value={approveReason}
               onChange={(e) => setApproveReason(e.target.value)}
-              className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+              className="ui-input py-1.5 text-xs"
             />
-          </label>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setApproveOpen(false)}
-              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
-            >
+          </div>
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <button type="button" onClick={() => setApproveOpen(false)} className="ui-btn-secondary">
               Cancel
             </button>
             <button
               type="button"
               disabled={approveMutation.isPending || !approveReason.trim()}
               onClick={() => approveMutation.mutate()}
-              className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+              className="ui-btn-primary"
             >
               Confirm Approve
             </button>
@@ -490,23 +521,20 @@ export function BackupsTab({ app }: { app: AppDetail }) {
         title="Revoke Hook Approval"
         onClose={() => setRevokeOpen(false)}
       >
-        <div className="space-y-4 text-xs text-slate-300">
+        <div className="space-y-4 text-xs text-ink-secondary">
           <p>
-            Revoking pauses future Layer 2 backups for <strong>{app.app_id}</strong> until re-approved.
+            Revoking pauses future Layer 2 backups for{" "}
+            <strong className="font-medium text-ink">{app.app_id}</strong> until re-approved.
           </p>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setRevokeOpen(false)}
-              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
-            >
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <button type="button" onClick={() => setRevokeOpen(false)} className="ui-btn-secondary">
               Cancel
             </button>
             <button
               type="button"
               disabled={revokeMutation.isPending}
               onClick={() => revokeMutation.mutate()}
-              className="rounded bg-rose-600 px-3 py-1.5 font-medium text-white hover:bg-rose-500"
+              className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-50"
             >
               Confirm Revoke
             </button>
@@ -521,28 +549,28 @@ export function BackupsTab({ app }: { app: AppDetail }) {
         onClose={() => setRestoreTarget(null)}
       >
         {restoreTarget && (
-          <div className="space-y-3 text-xs">
+          <div className="space-y-4 text-xs">
             {restoreMode === "live" && (
-              <div className="space-y-2 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 text-rose-200">
+              <div className="space-y-3 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-canvas p-3 text-ink-secondary">
                 <label className="block">
-                  <span>Type exact Backup ID ({restoreTarget.id})</span>
+                  <span className="text-ink">Type exact Backup ID ({restoreTarget.id})</span>
                   <input
                     type="text"
                     value={confirmBackupId}
                     onChange={(e) => setConfirmBackupId(e.target.value)}
-                    className="mt-1 w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 font-mono text-slate-200"
+                    className="ui-input mt-1 py-1.5 font-mono text-xs"
                   />
                 </label>
                 <label className="block">
-                  <span>Type exact App ID ({app.app_id})</span>
+                  <span className="text-ink">Type exact App ID ({app.app_id})</span>
                   <input
                     type="text"
                     value={confirmAppId}
                     onChange={(e) => setConfirmAppId(e.target.value)}
-                    className="mt-1 w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 font-mono text-slate-200"
+                    className="ui-input mt-1 py-1.5 font-mono text-xs"
                   />
                 </label>
-                <label className="flex items-center gap-2">
+                <label className="flex items-center gap-2 text-ink">
                   <input
                     type="checkbox"
                     checked={confirmOverwrite}
@@ -569,19 +597,19 @@ export function BackupsTab({ app }: { app: AppDetail }) {
               </div>
             )}
             <label className="block">
-              <span className="text-slate-300">Reason (required)</span>
+              <span className="ui-label">Reason (required)</span>
               <input
                 type="text"
                 value={restoreReason}
                 onChange={(e) => setRestoreReason(e.target.value)}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+                className="ui-input py-1.5 text-xs"
               />
             </label>
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
               <button
                 type="button"
                 onClick={() => setRestoreTarget(null)}
-                className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+                className="ui-btn-secondary"
               >
                 Cancel
               </button>
@@ -591,11 +619,11 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                   restoreMutation.isPending || !restoreReason.trim() || !liveConfirmValid
                 }
                 onClick={() => restoreMutation.mutate()}
-                className={`rounded px-3 py-1.5 font-medium text-white disabled:opacity-40 ${
+                className={
                   restoreMode === "live"
-                    ? "bg-rose-600 hover:bg-rose-500"
-                    : "bg-sky-600 hover:bg-sky-500"
-                }`}
+                    ? "inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-40"
+                    : "ui-btn-primary"
+                }
               >
                 {restoreMode === "live" ? "Execute Live Restore" : "Start Drill"}
               </button>
