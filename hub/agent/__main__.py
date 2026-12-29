@@ -64,6 +64,7 @@ def main() -> None:
     caddy_manager = CaddyManager(
         caddy_snippets_dir=settings.caddy_snippets_dir,
         caddy_base_config_path=settings.caddy_base_config_path,
+        use_local_certs=(settings.env != "production"),
     )
     stack_manager = StackManager(
         projects_root=settings.projects_root,

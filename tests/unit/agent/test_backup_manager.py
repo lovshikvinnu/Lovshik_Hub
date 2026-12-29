@@ -546,6 +546,23 @@ def test_prune_check_and_restore_modes_and_layer_guards(tmp_path: Path) -> None:
     assert stat.S_IMODE(os.stat(stage_dir).st_mode) == 0o750
     assert stat.S_IMODE(os.stat(stage_dir / "hub.db").st_mode) == 0o640
 
+    # Production drill dir gets 0770/0660 so hub-api (hub-ipc) can remove it in finally:;
+    # parent restore-drills preserves setgid (2770).
+    assert stat.S_IMODE(os.stat(drill).st_mode) == 0o2770
+    r_drill = mgr.restore_backup(restore_job_id="r3-drill", snapshot_id="abcdef12", target_layer="layer1", mode="drill")
+    assert r_drill["hub_db_present"] is True and r_drill["checksums"] == {}
+    drill_target = drill / "r3-drill"
+    assert stat.S_IMODE(os.stat(drill_target).st_mode) == 0o770
+    assert stat.S_IMODE(os.stat(drill_target / "hub.db").st_mode) == 0o660
+    assert stat.S_IMODE(os.stat(drill).st_mode) == 0o2770
+
+    # Dev mode keeps 0700/0600 for both drill and stage.
+    dev_mgr, dev_repo, _, dev_drill, _ = _make_manager(tmp_path / "dev", runner=_runner, env="development")
+    dev_repo.mkdir(mode=0o700)
+    dev_mgr.restore_backup(restore_job_id="d1", snapshot_id="abcdef12", target_layer="layer1", mode="drill")
+    assert stat.S_IMODE(os.stat(dev_drill / "d1").st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(dev_drill / "d1" / "hub.db").st_mode) == 0o600
+
     # Layer 2 drill validates tar stream cleanly without touching Docker.
     r_l2_drill = mgr.restore_backup(
         restore_job_id="r4",
@@ -867,7 +884,9 @@ def test_layer1_restore_drill_dir_mode_under_restrictive_umask_and_symlink_confi
         )
         repo_prod.mkdir(mode=0o700)
         mgr_prod.restore_backup(restore_job_id="u1", snapshot_id="abcdef12", target_layer="layer1", mode="drill")
-        assert stat.S_IMODE(os.stat(drill_prod).st_mode) == 0o750
+        assert stat.S_IMODE(os.stat(drill_prod).st_mode) == 0o2770
+        assert stat.S_IMODE(os.stat(drill_prod / "u1").st_mode) == 0o770
+        assert stat.S_IMODE(os.stat(drill_prod / "u1" / "hub.db").st_mode) == 0o660
 
         mgr_dev, repo_dev, _, drill_dev, _ = _make_manager(
             tmp_path / "dev", runner=_runner, env="development"

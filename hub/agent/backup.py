@@ -1621,7 +1621,15 @@ class BackupManager:
             "summary_excerpt": self._scrub_excerpt(raw_out, max_bytes=16_384),
         }
 
-    def _apply_safe_restore_modes(self, target_dir: Path) -> tuple[bool, bool, int, int, int, dict[str, str]]:
+    def _apply_safe_restore_modes(
+        self,
+        target_dir: Path,
+        *,
+        dir_mode: int | None = None,
+        file_mode: int | None = None,
+    ) -> tuple[bool, bool, int, int, int, dict[str, str]]:
+        effective_dir_mode = self._dir_mode if dir_mode is None else dir_mode
+        effective_file_mode = self._file_mode if file_mode is None else file_mode
         target_real = Path(os.path.realpath(str(target_dir)))
         hub_db_present = False
         manifest_present = False
@@ -1630,7 +1638,7 @@ class BackupManager:
         total_bytes = 0
         checksums: dict[str, str] = {}
 
-        os.chmod(target_dir, self._dir_mode)
+        os.chmod(target_dir, effective_dir_mode)
         for root, dirs, files in os.walk(target_dir, followlinks=False):
             root_path = Path(root)
             for d in dirs:
@@ -1642,7 +1650,7 @@ class BackupManager:
                         code=AgentErrorCode.SECURITY_VIOLATION,
                         phase="restore",
                     )
-                os.chmod(dp, self._dir_mode)
+                os.chmod(dp, effective_dir_mode)
             for f in files:
                 fp = root_path / f
                 fst = os.lstat(fp)
@@ -1659,7 +1667,7 @@ class BackupManager:
                         code=AgentErrorCode.SECURITY_VIOLATION,
                         phase="restore",
                     )
-                os.chmod(fp, self._file_mode)
+                os.chmod(fp, effective_file_mode)
                 rel = fp.relative_to(target_dir).as_posix()
                 total_files += 1
                 total_bytes += int(fst.st_size)
@@ -1715,11 +1723,31 @@ class BackupManager:
 
         if target_layer == "layer1":
             _check_no_symlink_components(self._restore_drill_dir)
-            os.makedirs(self._restore_drill_dir, mode=self._dir_mode, exist_ok=True)
-            os.chmod(self._restore_drill_dir, self._dir_mode)
+            if not os.path.lexists(self._restore_drill_dir):
+                drill_root_mode = 0o2770 if self._env == "production" else self._dir_mode
+                os.makedirs(self._restore_drill_dir, mode=drill_root_mode, exist_ok=True)
+                os.chmod(self._restore_drill_dir, drill_root_mode)
+            else:
+                existing_root_mode = stat.S_IMODE(os.lstat(self._restore_drill_dir).st_mode)
+                if self._env == "production":
+                    desired_root_mode = (
+                        0o2770 if (existing_root_mode & stat.S_ISGID) else 0o770
+                    )
+                else:
+                    desired_root_mode = self._dir_mode
+                if existing_root_mode != desired_root_mode:
+                    os.chmod(self._restore_drill_dir, desired_root_mode)
+
+            # In production, drill subtrees must remain group-writable by hub-ipc so
+            # hub-api can remove them in finally:; stage-* stays 0750/0640.
+            if self._env == "production" and mode == "drill":
+                target_dir_mode, target_file_mode = 0o770, 0o660
+            else:
+                target_dir_mode, target_file_mode = self._dir_mode, self._file_mode
+
             rel_name = restore_job_id if mode == "drill" else f"stage-{restore_job_id}"
             target_dir = self._restore_drill_dir / rel_name
-            os.makedirs(target_dir, mode=self._dir_mode, exist_ok=False)
+            os.makedirs(target_dir, mode=target_dir_mode, exist_ok=False)
             try:
                 proc = self._runner(
                     [self._restic_binary, "restore", snapshot_id, "--target", str(target_dir)],
@@ -1738,7 +1766,11 @@ class BackupManager:
                     code=AgentErrorCode.INTERNAL_ERROR,
                     phase="restore",
                 )
-            db_ok, mf_ok, enc_count, n_files, n_bytes, checksums = self._apply_safe_restore_modes(target_dir)
+            db_ok, mf_ok, enc_count, n_files, n_bytes, checksums = self._apply_safe_restore_modes(
+                target_dir,
+                dir_mode=target_dir_mode,
+                file_mode=target_file_mode,
+            )
             return {
                 "mode": mode,
                 "target_layer": "layer1",

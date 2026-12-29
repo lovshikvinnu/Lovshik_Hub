@@ -1,0 +1,42 @@
+[Unit]
+Description=Lovshik Hub Control-Plane API (zero-TCP Unix socket)
+Documentation=https://github.com/lovshik/Lovshik_Hub
+After=network-online.target hub-agent.service
+Wants=network-online.target hub-agent.service
+
+[Service]
+Type=simple
+User=hub-api
+Group=hub-web
+SupplementaryGroups=hub-ipc
+WorkingDirectory=/opt/lovshik-hub
+EnvironmentFile=/etc/lovshik-hub/hub-api.env
+RuntimeDirectory=lovshik-hub-web
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/opt/lovshik-hub/.venv/bin/uvicorn hub.app:create_app --factory --uds /run/lovshik-hub-web/hub-api.sock --no-server-header --no-proxy-headers
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Privilege, network, and filesystem hardening (zero TCP sockets)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+ReadWritePaths=/run/lovshik-hub-web /var/lib/lovshik-hub/db /var/lib/lovshik-hub/backups/staging /var/lib/lovshik-hub/backups/restore-drills
+InaccessiblePaths=/var/run/docker.sock /run/docker.sock /etc/lovshik-hub/age /etc/lovshik-hub/restic /etc/lovshik-hub/s3 /etc/lovshik-hub/git-keys /etc/lovshik-hub/admin-tls /var/lib/lovshik-hub/agent /var/lib/lovshik-hub/restic-repo /var/lib/lovshik-hub/secrets /var/lib/lovshik-hub/projects /var/lib/lovshik-hub/caddy
+
+[Install]
+WantedBy=multi-user.target

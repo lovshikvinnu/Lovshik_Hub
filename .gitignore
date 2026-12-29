@@ -62,3 +62,9 @@ config/caddy/sites-enabled/*.caddy
 config/caddy/staging/*
 !config/caddy/staging/.gitkeep
 !config/caddy/sites-enabled/.gitkeep
+
+# Production env & firewall configs (keep *.example tracked)
+deploy/systemd/*.env
+!deploy/systemd/*.env.example
+deploy/firewall/nftables.conf
+!deploy/firewall/nftables.conf.example

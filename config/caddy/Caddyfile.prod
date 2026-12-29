@@ -1,0 +1,72 @@
+{
+	admin unix//tmp/caddy-admin.sock
+	email {$HUB_ACME_EMAIL}
+	servers {
+		protocols h1 h2
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+# VPN-only Hub Admin UI & API listener (published solely on ${HUB_VPN_BIND_IP}:8443).
+# Supply a private-CA or DNS-01 certificate pair at /etc/lovshik-hub/admin-tls/.
+{$HUB_ADMIN_HOST}:8443 {
+	tls /etc/caddy/admin-tls/fullchain.pem /etc/caddy/admin-tls/privkey.pem
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+
+	# SSE live log stream: explicitly disable response buffering.
+	@sse_logs path /api/v1/apps/*/logs/stream
+	handle @sse_logs {
+		reverse_proxy unix//run/lovshik-hub-web/hub-api.sock {
+			flush_interval -1
+			header_up -X-Forwarded-For
+			header_up -X-Real-IP
+		}
+	}
+
+	# Control-plane API and health endpoint over zero-TCP Unix socket.
+	@api path /api /api/* /health
+	handle @api {
+		reverse_proxy unix//run/lovshik-hub-web/hub-api.sock {
+			header_up -X-Forwarded-For
+			header_up -X-Real-IP
+		}
+	}
+
+	# Immutable hashed Vite assets from built frontend/dist (:ro).
+	@hashed_assets path /assets/*
+	handle @hashed_assets {
+		root * /srv/hub-ui
+		encode zstd gzip
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# SPA entry and static files from built frontend/dist (:ro).
+	handle {
+		root * /srv/hub-ui
+		encode zstd gzip
+		try_files {path} /index.html
+		@html path / /index.html
+		header @html Cache-Control "no-store"
+		file_server
+	}
+}
+
+# Managed public application snippets (public ACME TLS, no local_certs).
+import /etc/caddy/sites-enabled/*.caddy

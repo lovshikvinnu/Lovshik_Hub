@@ -146,6 +146,7 @@ class CaddyManager:
         caddy_snippets_dir: Path,
         caddy_base_config_path: Path | None = None,
         caddy_container_name: str = "hub-caddy",
+        use_local_certs: bool = True,
         docker_client_factory: Callable[[], Any] | None = None,
     ) -> None:
         self._snippets_root = Path(os.path.abspath(str(caddy_snippets_dir)))
@@ -157,6 +158,7 @@ class CaddyManager:
         self._sites_enabled_dir = self._snippets_root / "sites-enabled"
         self._staging_dir = self._snippets_root / "staging"
         self._container_name = caddy_container_name
+        self._use_local_certs = bool(use_local_certs)
         self._client_factory = (
             _default_docker_client_factory if docker_client_factory is None else docker_client_factory
         )
@@ -223,10 +225,10 @@ class CaddyManager:
         lines = [
             "{",
             "\tadmin off",
-            "\tlocal_certs",
-            "}",
-            "",
         ]
+        if self._use_local_certs:
+            lines.append("\tlocal_certs")
+        lines.extend(["}", ""])
         target_name = f"{app_id}.caddy"
         for entry in sorted(os.listdir(self._sites_enabled_dir)):
             if entry.endswith(".caddy") and entry != target_name:

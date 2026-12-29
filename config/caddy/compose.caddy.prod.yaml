@@ -1,0 +1,54 @@
+services:
+  hub-caddy:
+    image: caddy:2-alpine
+    container_name: hub-caddy
+    restart: unless-stopped
+    # Grant access strictly to /run/lovshik-hub-web/hub-api.sock via hub-web GID.
+    # NEVER add hub-ipc GID or mount /run/lovshik-hub or /var/run/docker.sock.
+    group_add:
+      - "${HUB_WEB_GID:?HUB_WEB_GID must be set to the host hub-web group GID}"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    environment:
+      HUB_ADMIN_HOST: "${HUB_ADMIN_HOST:?HUB_ADMIN_HOST must be set}"
+      HUB_ACME_EMAIL: "${HUB_ACME_EMAIL:?HUB_ACME_EMAIL must be set}"
+    ports:
+      # Public managed application ingress (ACME TLS).
+      - "${HUB_PUBLIC_BIND_IP:?HUB_PUBLIC_BIND_IP must be set}:80:80"
+      - "${HUB_PUBLIC_BIND_IP:?HUB_PUBLIC_BIND_IP must be set}:443:443"
+      # Hub Admin UI & API strictly bound to private VPN interface IP.
+      - "${HUB_VPN_BIND_IP:?HUB_VPN_BIND_IP must be set}:${HUB_ADMIN_PORT:-8443}:8443"
+    volumes:
+      - ./Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      - "${HUB_CADDY_STATE_DIR:-/var/lib/lovshik-hub/caddy}/snippets:/etc/caddy/snippets:ro"
+      - "${HUB_CADDY_STATE_DIR:-/var/lib/lovshik-hub/caddy}/sites-enabled:/etc/caddy/sites-enabled:ro"
+      - "${HUB_CADDY_STATE_DIR:-/var/lib/lovshik-hub/caddy}/staging:/etc/caddy/staging:ro"
+      - "${HUB_UI_DIST_DIR:-/opt/lovshik-hub/frontend/dist}:/srv/hub-ui:ro"
+      - "${HUB_ADMIN_TLS_DIR:-/etc/lovshik-hub/admin-tls}:/etc/caddy/admin-tls:ro"
+      - "${HUB_WEB_SOCK_DIR:-/run/lovshik-hub-web}:/run/lovshik-hub-web:ro"
+      - hub_caddy_data:/data
+      - hub_caddy_config:/config
+    networks:
+      - hub_ingress
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  hub_ingress:
+    name: hub_ingress
+    driver: bridge
+
+volumes:
+  hub_caddy_data: {}
+  hub_caddy_config: {}
