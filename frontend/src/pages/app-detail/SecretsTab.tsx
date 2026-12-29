@@ -190,7 +190,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
           />
           <p className="text-ink-secondary">
             Missing required secret(s):{" "}
-            <span className="font-mono font-medium text-[#f2a2a2]">
+            <span className="font-mono font-medium text-[var(--status-critical-text)]">
               {data.missing_required.join(", ")}
             </span>
             . Deployments will fail pre-flight until these keys are provided.
@@ -239,7 +239,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
           </div>
         ) : (
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-subtle">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
                 <th className="ui-th">Key Name</th>
                 <th className="ui-th">Status</th>
@@ -295,7 +295,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
               <button
                 type="button"
                 onClick={addMissingRequiredRows}
-                className="ui-btn-secondary py-1 text-[11px] text-[#e5d08a]"
+                className="ui-btn-secondary py-1 text-[11px] text-[var(--status-warning-text)]"
               >
                 Add missing required keys
               </button>
@@ -349,7 +349,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
                     type="button"
                     aria-label={`Remove secret row ${idx + 1}`}
                     onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
-                    className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-[#f2a2a2]"
+                    className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-[var(--status-critical-text)]"
                   >
                     <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                   </button>
@@ -388,7 +388,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
       >
         <div className="space-y-4 text-xs">
           {isDeletingRequired && (
-            <div className="rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle p-3 text-[#e5d08a]">
+            <div className="rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle p-3 text-[var(--status-warning-text)]">
               Warning: <span className="font-mono">{deletingKey}</span> is declared as a{" "}
               <strong className="font-medium">required</strong> secret in{" "}
               <span className="font-mono">hub-app.yaml</span>. Deleting it will block future

@@ -26,7 +26,7 @@ export function ProblemAlert({
           strokeWidth={1.75}
         />
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="font-mono text-[11px] font-medium text-[#f2a2a2] tabular-nums">
+          <div className="font-mono text-[11px] font-medium text-[var(--status-critical-text)] tabular-nums">
             {title}
           </div>
           <p className="text-xs leading-relaxed text-ink-secondary">{detail}</p>

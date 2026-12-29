@@ -92,7 +92,7 @@ export function RoutesPage() {
         <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-hairline bg-subtle">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
                   <th className="ui-th">Hostname</th>
                   <th className="ui-th">App</th>
@@ -110,7 +110,7 @@ export function RoutesPage() {
                     <td className="ui-td">
                       <Link
                         to={`/apps/${encodeURIComponent(route.app_id)}`}
-                        className="ui-mono-id text-[#9cc3f8] transition-colors hover:text-ink"
+                        className="ui-mono-id text-[var(--status-info-text)] transition-colors hover:text-ink"
                       >
                         {route.app_id}
                       </Link>
@@ -120,7 +120,7 @@ export function RoutesPage() {
                     </td>
                     <td className="ui-td">
                       {route.enabled ? (
-                        <span className="text-[#9bdba9]">Yes</span>
+                        <span className="text-[var(--status-healthy-text)]">Yes</span>
                       ) : (
                         <span className="text-ink-muted">No</span>
                       )}
@@ -132,7 +132,7 @@ export function RoutesPage() {
                       {formatTs(route.last_synced_at)}
                     </td>
                     <td
-                      className="ui-td max-w-xs truncate text-[#f2a2a2]"
+                      className="ui-td max-w-xs truncate text-[var(--status-critical-text)]"
                       title={route.last_error ?? ""}
                     >
                       {route.last_error ?? "—"}

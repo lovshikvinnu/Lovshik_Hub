@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
@@ -53,6 +53,7 @@ export function AppDetailShellPage() {
   const [pollingDeploymentId, setPollingDeploymentId] = useState<string | null>(null);
   const [completedBanner, setCompletedBanner] = useState<CompletedBanner | null>(null);
   const [inspectDeploymentId, setInspectDeploymentId] = useState<string | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const appQuery = useQuery({
     queryKey: ["app", appId],
@@ -96,6 +97,24 @@ export function AppDetailShellPage() {
     const next = new URLSearchParams(searchParams);
     next.set("tab", tabId);
     setSearchParams(next, { replace: true });
+  }
+
+  function handleTabKeyDown(ev: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number | null = null;
+    if (ev.key === "ArrowRight") {
+      nextIndex = (index + 1) % TABS.length;
+    } else if (ev.key === "ArrowLeft") {
+      nextIndex = (index - 1 + TABS.length) % TABS.length;
+    } else if (ev.key === "Home") {
+      nextIndex = 0;
+    } else if (ev.key === "End") {
+      nextIndex = TABS.length - 1;
+    }
+    if (nextIndex === null) return;
+    ev.preventDefault();
+    const target = TABS[nextIndex];
+    selectTab(target.id);
+    tabRefs.current[nextIndex]?.focus();
   }
 
   function handleDeploymentStarted(deploymentId: string) {
@@ -180,7 +199,7 @@ export function AppDetailShellPage() {
           <button
             type="button"
             onClick={() => handleInspectDeployment(pollingDeploymentId)}
-            className="text-xs font-medium text-[#9cc3f8] transition-colors hover:text-ink"
+            className="text-xs font-medium text-[var(--status-info-text)] transition-colors hover:text-ink"
           >
             Inspect
           </button>
@@ -212,7 +231,7 @@ export function AppDetailShellPage() {
             <button
               type="button"
               onClick={() => handleInspectDeployment(completedBanner.deploymentId)}
-              className="font-medium text-[#9cc3f8] underline-offset-2 hover:underline"
+              className="font-medium text-[var(--status-info-text)] underline-offset-2 hover:underline"
             >
               Inspect deployment
             </button>
@@ -232,15 +251,20 @@ export function AppDetailShellPage() {
         aria-label="Application sections"
         className="flex items-center gap-1 overflow-x-auto border-b border-hairline"
       >
-        {TABS.map((tab) => {
+        {TABS.map((tab, index) => {
           const isActive = activeTab === tab.id;
           return (
             <button
               key={tab.id}
+              ref={(el) => {
+                tabRefs.current[index] = el;
+              }}
               type="button"
               role="tab"
               aria-selected={isActive}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => selectTab(tab.id)}
+              onKeyDown={(ev) => handleTabKeyDown(ev, index)}
               className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 isActive
                   ? "border-accent text-ink"

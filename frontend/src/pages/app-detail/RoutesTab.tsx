@@ -124,7 +124,7 @@ export function RoutesTab({ app }: { app: AppDetail }) {
                 <th className="px-4 py-2.5 font-normal text-ink-muted">Enabled</th>
                 <td className="px-4 py-2.5 text-ink">
                   {route.enabled ? (
-                    <span className="text-[#9bdba9]">Yes</span>
+                    <span className="text-[var(--status-healthy-text)]">Yes</span>
                   ) : (
                     <span className="text-ink-muted">No</span>
                   )}
@@ -138,7 +138,7 @@ export function RoutesTab({ app }: { app: AppDetail }) {
               </tr>
               <tr>
                 <th className="px-4 py-2.5 font-normal text-ink-muted">Last Error</th>
-                <td className="px-4 py-2.5 text-[#f2a2a2]">{route.last_error ?? "—"}</td>
+                <td className="px-4 py-2.5 text-[var(--status-critical-text)]">{route.last_error ?? "—"}</td>
               </tr>
             </tbody>
           </table>

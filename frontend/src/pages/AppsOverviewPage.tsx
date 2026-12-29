@@ -89,7 +89,7 @@ export function AppsOverviewPage() {
       />
 
       <section aria-label="Application summary metrics" className="space-y-1.5">
-        <div className="ui-panel flex flex-wrap items-center divide-x divide-hairline overflow-hidden text-xs">
+        <div className="ui-panel flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 text-xs">
           {[
             { label: "Registered", value: kpis.registered, dot: "bg-[var(--status-neutral)]" },
             { label: "Running Healthy", value: kpis.runningHealthy, dot: "bg-[var(--status-healthy)]" },
@@ -97,7 +97,7 @@ export function AppsOverviewPage() {
             { label: "Stopped", value: kpis.stopped, dot: "bg-[var(--status-neutral)]" },
             { label: "Routed", value: kpis.routed, dot: "bg-[var(--status-info)]" },
           ].map((item) => (
-            <div key={item.label} className="flex items-center gap-2 px-4 py-2.5">
+            <div key={item.label} className="flex items-center gap-2">
               <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.dot}`} aria-hidden="true" />
               <span className="text-ink-secondary">{item.label}</span>
               <span className="font-mono text-xs font-medium text-ink tabular-nums">
@@ -107,7 +107,7 @@ export function AppsOverviewPage() {
           ))}
         </div>
         {query.hasNextPage && (
-          <p className="text-[11px] text-[#e5d08a]">
+          <p className="text-[11px] text-[var(--status-warning-text)]">
             Counts reflect loaded pages only. Load more to include remaining applications.
           </p>
         )}
@@ -166,7 +166,7 @@ export function AppsOverviewPage() {
         <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-hairline bg-subtle">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
                   <th className="ui-th">Application</th>
                   <th className="ui-th">Source</th>
@@ -183,7 +183,7 @@ export function AppsOverviewPage() {
                     <td className="ui-td">
                       <Link
                         to={`/apps/${encodeURIComponent(app.app_id)}`}
-                        className="font-medium text-ink transition-colors hover:text-[#9cc3f8]"
+                        className="font-medium text-ink transition-colors hover:text-[var(--status-info-text)]"
                       >
                         {app.name}
                       </Link>
@@ -202,7 +202,7 @@ export function AppsOverviewPage() {
                       {app.routing_enabled && app.subdomain ? (
                         <Link
                           to="/routes"
-                          className="inline-flex items-center gap-1 font-mono text-[11px] text-[#9cc3f8] transition-colors hover:text-ink"
+                          className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--status-info-text)] transition-colors hover:text-ink"
                         >
                           <Globe className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                           {app.subdomain}

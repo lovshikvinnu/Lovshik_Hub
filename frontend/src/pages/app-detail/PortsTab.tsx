@@ -128,7 +128,7 @@ export function PortsTab({ app }: { app: AppDetail }) {
                     <td className="ui-td text-ink-secondary">
                       {p.host_expose_requested ? "Yes" : "No"}
                     </td>
-                    <td className="ui-td ui-mono-id text-[#9bdba9]">
+                    <td className="ui-td ui-mono-id text-[var(--status-healthy-text)]">
                       {p.approval ? `${p.approval.host_bind_ip}:${p.approval.host_port}` : "—"}
                     </td>
                     <td className="ui-td text-ink-secondary">

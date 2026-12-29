@@ -37,7 +37,7 @@ export function HostTelemetryBar() {
     return (
       <Link
         to="/system"
-        className="flex min-h-10 items-center justify-between gap-3 border-b border-hairline border-l-2 border-l-[var(--status-warning)] bg-surface px-4 py-1.5 text-xs text-[#e5d08a] transition-colors hover:bg-subtle lg:px-6"
+        className="flex min-h-10 items-center justify-between gap-3 border-b border-hairline border-l-2 border-l-[var(--status-warning)] bg-surface px-4 py-1.5 text-xs text-[var(--status-warning-text)] transition-colors hover:bg-subtle lg:px-6"
       >
         <span className="inline-flex items-center gap-2 font-medium">
           <ServerOff className="h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]" strokeWidth={1.75} />
@@ -109,7 +109,7 @@ export function HostTelemetryBar() {
         {backupState === "failed" && (
           <Link
             to="/backups"
-            className="inline-flex items-center gap-1 border-l border-hairline pl-3 font-medium text-[#f2a2a2] transition-colors hover:text-ink tabular-nums"
+            className="inline-flex items-center gap-1 border-l border-hairline pl-3 font-medium text-[var(--status-critical-text)] transition-colors hover:text-ink tabular-nums"
           >
             <Archive className="h-3 w-3 shrink-0" strokeWidth={1.75} />
             {data.backups!.failed_24h} backup fail{data.backups!.failed_24h === 1 ? "" : "s"}
@@ -118,7 +118,7 @@ export function HostTelemetryBar() {
         {backupState === "stale" && (
           <Link
             to="/backups"
-            className="inline-flex items-center gap-1 border-l border-hairline pl-3 font-medium text-[#e5d08a] transition-colors hover:text-ink"
+            className="inline-flex items-center gap-1 border-l border-hairline pl-3 font-medium text-[var(--status-warning-text)] transition-colors hover:text-ink"
           >
             <Archive className="h-3 w-3 shrink-0" strokeWidth={1.75} />
             Backups stale
@@ -128,7 +128,7 @@ export function HostTelemetryBar() {
           <Link
             to="/system"
             className={`inline-flex items-center gap-1 border-l border-hairline pl-3 font-medium transition-colors hover:text-ink tabular-nums ${
-              hasCritical ? "text-[#f2a2a2]" : "text-[#e5d08a]"
+              hasCritical ? "text-[var(--status-critical-text)]" : "text-[var(--status-warning-text)]"
             }`}
           >
             <AlertTriangle className="h-3 w-3 shrink-0" strokeWidth={1.75} />

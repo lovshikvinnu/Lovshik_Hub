@@ -85,7 +85,7 @@ export function SystemStatusPage() {
             strokeWidth={1.75}
           />
           <div>
-            <div className="font-medium text-[#e5d08a]">Execution agent unreachable (degraded)</div>
+            <div className="font-medium text-[var(--status-warning-text)]">Execution agent unreachable (degraded)</div>
             <p className="mt-0.5 text-ink-secondary">
               Execution agent is currently unreachable. Host and container telemetry are paused.
             </p>
@@ -103,7 +103,7 @@ export function SystemStatusPage() {
             strokeWidth={1.75}
           />
           <div>
-            <div className="font-medium text-[#f2a2a2]">Docker daemon unreachable</div>
+            <div className="font-medium text-[var(--status-critical-text)]">Docker daemon unreachable</div>
             <p className="mt-0.5 text-ink-secondary">
               Container stats and log streaming are unavailable until Docker is reachable again.
             </p>
@@ -113,8 +113,8 @@ export function SystemStatusPage() {
 
       {data && (
         <>
-          <div className="ui-panel grid divide-y divide-hairline overflow-hidden text-xs sm:grid-cols-2 sm:divide-x lg:grid-cols-4 lg:divide-y-0">
-            <div className="p-4">
+          <div className="ui-panel grid gap-px overflow-hidden bg-hairline text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div className="bg-surface p-4">
               <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                 Host CPU
               </div>
@@ -135,7 +135,7 @@ export function SystemStatusPage() {
               </div>
             </div>
 
-            <div className="p-4">
+            <div className="bg-surface p-4">
               <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                 Host RAM
               </div>
@@ -157,7 +157,7 @@ export function SystemStatusPage() {
               </div>
             </div>
 
-            <div className="p-4">
+            <div className="bg-surface p-4">
               <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                 Containers
               </div>
@@ -174,7 +174,7 @@ export function SystemStatusPage() {
               </div>
             </div>
 
-            <div className="p-4">
+            <div className="bg-surface p-4">
               <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                 hub-caddy
               </div>
@@ -260,7 +260,7 @@ export function SystemStatusPage() {
                             key={cap.label}
                             className={`rounded border px-1.5 py-0.5 font-mono text-[11px] leading-none ${
                               cap.ok
-                                ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[#9bdba9]"
+                                ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)]"
                                 : "border-hairline bg-canvas text-ink-muted"
                             }`}
                           >
@@ -309,9 +309,9 @@ export function SystemStatusPage() {
                           <td
                             className={`px-4 py-2 text-right tabular-nums ${
                               d.used_percent >= 90
-                                ? "text-[#f2a2a2]"
+                                ? "text-[var(--status-critical-text)]"
                                 : d.used_percent >= 80
-                                  ? "text-[#e5d08a]"
+                                  ? "text-[var(--status-warning-text)]"
                                   : "text-ink"
                             }`}
                           >
@@ -346,7 +346,7 @@ export function SystemStatusPage() {
                   />
                   <Link
                     to="/backups"
-                    className="text-xs font-medium text-[#9cc3f8] transition-colors hover:text-ink"
+                    className="text-xs font-medium text-[var(--status-info-text)] transition-colors hover:text-ink"
                   >
                     Manage backups →
                   </Link>
@@ -377,7 +377,7 @@ export function SystemStatusPage() {
                   <div className="text-[11px] text-ink-muted">Succeeded / Failed (24h)</div>
                   <div className="mt-1 font-mono text-[11px] text-ink tabular-nums">
                     {data.backups.total_succeeded} /{" "}
-                    <span className={data.backups.failed_24h > 0 ? "text-[#f2a2a2]" : ""}>
+                    <span className={data.backups.failed_24h > 0 ? "text-[var(--status-critical-text)]" : ""}>
                       {data.backups.failed_24h}
                     </span>
                   </div>

@@ -200,7 +200,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
           </button>
         </div>
         {hookBlockedReason && (
-          <div className="border-b border-hairline border-l-2 border-l-[var(--status-warning)] bg-canvas px-4 py-2 text-[11px] text-[#e5d08a]">
+          <div className="border-b border-hairline border-l-2 border-l-[var(--status-warning)] bg-canvas px-4 py-2 text-[11px] text-[var(--status-warning-text)]">
             {hookBlockedReason}
           </div>
         )}
@@ -261,7 +261,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
 
           <div className="space-y-3 p-4">
             {hooksData.hook_validation_error && (
-              <div className="flex items-start gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle p-3 text-[#f2a2a2]">
+              <div className="flex items-start gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle p-3 text-[var(--status-critical-text)]">
                 <ShieldAlert
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-critical)]"
                   strokeWidth={1.75}
@@ -273,7 +273,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
             {hooksData.drift_detected && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle p-3 text-[#e5d08a]"
+                className="flex items-start gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle p-3 text-[var(--status-warning-text)]"
               >
                 <AlertTriangle
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]"
@@ -303,14 +303,14 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                     <span className="text-ink">{hooksData.pre_backup_hook.timeout_s}s</span>
                   </span>
                   {hooksData.pre_backup_hook.allowlisted && (
-                    <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 font-sans text-[10px] leading-none text-[#9bdba9]">
+                    <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 font-sans text-[10px] leading-none text-[var(--status-healthy-text)]">
                       allowlisted
                     </span>
                   )}
                 </div>
                 <div>
                   <span className="text-ink-muted">executable: </span>
-                  <span className="text-[#9cc3f8]">{hooksData.pre_backup_hook.executable}</span>
+                  <span className="text-[var(--status-info-text)]">{hooksData.pre_backup_hook.executable}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-ink-muted">args:</span>
@@ -352,7 +352,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-subtle">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
                 <th className="ui-th">Created</th>
                 <th className="ui-th">Status</th>
@@ -437,7 +437,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-subtle">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
                 <th className="ui-th">Created</th>
                 <th className="ui-th">Mode</th>

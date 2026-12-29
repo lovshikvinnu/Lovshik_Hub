@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { Activity, Archive, Boxes, FileText, Globe, LogOut, Menu, X } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -17,10 +17,12 @@ function SidebarContent({
   username,
   onLogout,
   onNavigate,
+  closeButtonRef,
 }: {
   username: string;
   onLogout: () => void;
   onNavigate?: () => void;
+  closeButtonRef?: RefObject<HTMLButtonElement>;
 }) {
   return (
     <>
@@ -31,6 +33,7 @@ function SidebarContent({
         </div>
         {onNavigate && (
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={onNavigate}
             aria-label="Close navigation"
@@ -98,6 +101,19 @@ function SidebarContent({
 export function AppShell() {
   const { user, logout } = useAuth();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const openBtnRef = useRef<HTMLButtonElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (drawerOpen) {
+      wasOpenRef.current = true;
+      closeBtnRef.current?.focus();
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      openBtnRef.current?.focus();
+    }
+  }, [drawerOpen]);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -128,6 +144,7 @@ export function AppShell() {
               username={username}
               onLogout={() => void logout()}
               onNavigate={() => setDrawerOpen(false)}
+              closeButtonRef={closeBtnRef}
             />
           </aside>
         </div>
@@ -137,6 +154,7 @@ export function AppShell() {
         <header className="flex h-10 shrink-0 items-center justify-between border-b border-hairline bg-surface px-4 lg:hidden">
           <div className="flex items-center gap-2.5">
             <button
+              ref={openBtnRef}
               type="button"
               onClick={() => setDrawerOpen(true)}
               aria-label="Open navigation"

@@ -550,7 +550,7 @@ export function BackupsPage() {
             strokeWidth={1.75}
           />
           <div>
-            <div className="font-medium text-[#e5d08a]">Execution agent unreachable</div>
+            <div className="font-medium text-[var(--status-warning-text)]">Execution agent unreachable</div>
             <p className="mt-0.5 text-ink-secondary">
               Execution agent is unreachable. Repository status and backup actions are paused.
               Cached SQLite history remains visible below.
@@ -590,7 +590,7 @@ export function BackupsPage() {
                     {st.restic_available ? (
                       st.restic_version ?? "available"
                     ) : (
-                      <span className="text-[#e5d08a]">
+                      <span className="text-[var(--status-warning-text)]">
                         Missing (see docs/runbooks/backup-and-dr.md)
                       </span>
                     )}
@@ -600,9 +600,9 @@ export function BackupsPage() {
                   <div className="text-ink-muted">Password Custody</div>
                   <div className="mt-0.5 font-mono">
                     {st.password_custody_ok ? (
-                      <span className="text-[#9bdba9]">OK (0600)</span>
+                      <span className="text-[var(--status-healthy-text)]">OK (0600)</span>
                     ) : (
-                      <span className="text-[#f2a2a2]">
+                      <span className="text-[var(--status-critical-text)]">
                         {st.password_custody_error ?? "Unavailable"}
                       </span>
                     )}
@@ -611,7 +611,7 @@ export function BackupsPage() {
                 <div>
                   <div className="text-ink-muted">Free Disk Space</div>
                   <div className="mt-0.5 font-mono tabular-nums">
-                    <span className={st.free_bytes_ok ? "text-ink" : "text-[#e5d08a]"}>
+                    <span className={st.free_bytes_ok ? "text-ink" : "text-[var(--status-warning-text)]"}>
                       {formatBytes(st.free_bytes)}{" "}
                       {!st.free_bytes_ok && st.agent_reachable ? "(low)" : ""}
                     </span>
@@ -770,9 +770,9 @@ export function BackupsPage() {
                     {!offsiteEnabled ? (
                       <span className="text-ink-muted">—</span>
                     ) : offsiteCustodyOk ? (
-                      <span className="text-[#9bdba9]">Custody OK (0600)</span>
+                      <span className="text-[var(--status-healthy-text)]">Custody OK (0600)</span>
                     ) : (
-                      <span className="text-[#f2a2a2]">Custody Error</span>
+                      <span className="text-[var(--status-critical-text)]">Custody Error</span>
                     )}
                   </div>
                 </div>
@@ -880,7 +880,7 @@ export function BackupsPage() {
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-subtle">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
                 <th className="ui-th">Created</th>
                 <th className="ui-th">Layer</th>
@@ -930,12 +930,12 @@ export function BackupsPage() {
                     <td className="ui-td">
                       <div className="flex flex-wrap gap-1">
                         {b.last_verified_at && (
-                          <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[10px] leading-none text-[#9bdba9]">
+                          <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--status-healthy-text)]">
                             Repo Checked
                           </span>
                         )}
                         {b.restore_verified_at && (
-                          <span className="rounded border border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] px-1.5 py-0.5 text-[10px] leading-none text-[#9cc3f8]">
+                          <span className="rounded border border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--status-info-text)]">
                             Restore Verified
                           </span>
                         )}
@@ -958,7 +958,7 @@ export function BackupsPage() {
                             <button
                               type="button"
                               onClick={() => openRestoreModal(b, "stage")}
-                              className="ui-btn-secondary py-1 text-[11px] text-[#e5d08a]"
+                              className="ui-btn-secondary py-1 text-[11px] text-[var(--status-warning-text)]"
                             >
                               Stage
                             </button>
@@ -999,7 +999,7 @@ export function BackupsPage() {
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-subtle">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
                 <th className="ui-th">Created</th>
                 <th className="ui-th">Mode</th>
@@ -1040,21 +1040,21 @@ export function BackupsPage() {
                       </td>
                       <td className="ui-td font-mono text-[10px] text-ink-secondary">
                         {r.error_summary && (
-                          <div className="mb-1 text-[#f2a2a2]">{r.error_summary}</div>
+                          <div className="mb-1 text-[var(--status-critical-text)]">{r.error_summary}</div>
                         )}
                         <div className="flex flex-wrap gap-1 tabular-nums">
                           {typeof v.integrity_check === "string" && (
-                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[#9bdba9]">
+                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[var(--status-healthy-text)]">
                               integrity={v.integrity_check}
                             </span>
                           )}
                           {v.manifest_valid === true && (
-                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[#9bdba9]">
+                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[var(--status-healthy-text)]">
                               manifest=ok
                             </span>
                           )}
                           {v.tar_validated === true && (
-                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[#9bdba9]">
+                            <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 text-[var(--status-healthy-text)]">
                               tar=validated
                             </span>
                           )}
@@ -1070,7 +1070,7 @@ export function BackupsPage() {
                           )}
                         </div>
                         {r.mode === "stage" && r.status === "succeeded" && (
-                          <div className="mt-1.5 rounded border border-hairline border-l-2 border-l-[var(--status-warning)] bg-canvas px-2.5 py-1.5 text-[10px] text-[#e5d08a]">
+                          <div className="mt-1.5 rounded border border-hairline border-l-2 border-l-[var(--status-warning)] bg-canvas px-2.5 py-1.5 text-[10px] text-[var(--status-warning-text)]">
                             {offlineCliCommand(r.id)}
                           </div>
                         )}
@@ -1106,7 +1106,7 @@ export function BackupsPage() {
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-subtle">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
                 <th className="ui-th">Name</th>
                 <th className="ui-th">Enabled</th>
@@ -1135,7 +1135,7 @@ export function BackupsPage() {
                         onClick={() => toggleSchedMutation.mutate(s)}
                         className={`rounded border px-2 py-0.5 text-[10px] font-medium leading-none transition-colors ${
                           s.enabled
-                            ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[#9bdba9] hover:bg-[rgba(34,197,94,0.14)]"
+                            ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)] hover:bg-[rgba(34,197,94,0.14)]"
                             : "border-hairline bg-canvas text-ink-muted hover:text-ink-secondary"
                         }`}
                       >
@@ -1156,7 +1156,7 @@ export function BackupsPage() {
                     <td className="ui-td ui-mono-id text-ink-secondary">
                       {s.keep_last}/{s.keep_daily}/{s.keep_weekly}/{s.keep_monthly}
                       {s.auto_prune && (
-                        <span className="ml-1.5 rounded border border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] px-1 py-0.5 text-[10px] text-[#e5d08a]">
+                        <span className="ml-1.5 rounded border border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] px-1 py-0.5 text-[10px] text-[var(--status-warning-text)]">
                           auto-prune
                         </span>
                       )}
@@ -1172,14 +1172,14 @@ export function BackupsPage() {
                         <button
                           type="button"
                           onClick={() => openEditSchedule(s)}
-                          className="font-medium text-[#9cc3f8] transition-colors hover:text-ink"
+                          className="font-medium text-[var(--status-info-text)] transition-colors hover:text-ink"
                         >
                           Edit
                         </button>
                         <button
                           type="button"
                           onClick={() => setDeleteSchedTarget(s)}
-                          className="font-medium text-[#f2a2a2] transition-colors hover:text-ink"
+                          className="font-medium text-[var(--status-critical-text)] transition-colors hover:text-ink"
                         >
                           Delete
                         </button>
@@ -1348,7 +1348,7 @@ export function BackupsPage() {
           </label>
           {!pruneDryRun && (
             <div className="space-y-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-canvas p-3 text-ink-secondary">
-              <div className="flex items-center gap-1.5 font-medium text-[#f2a2a2]">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--status-critical-text)]">
                 <AlertTriangle className="h-3.5 w-3.5 text-[var(--status-critical)]" strokeWidth={1.75} />
                 Destructive prune permanently removes unreferenced snapshots.
               </div>
@@ -1420,7 +1420,7 @@ export function BackupsPage() {
             {restoreMode === "stage" && (
               <div className="rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-canvas p-3 text-ink-secondary">
                 Staging extracts to disk for offline cutover. Once complete, stop hub-api and run{" "}
-                <code className="font-mono text-[11px] text-[#e5d08a]">
+                <code className="font-mono text-[11px] text-[var(--status-warning-text)]">
                   python -m hub.cli backup restore-control-plane
                 </code>
                 .
@@ -1428,7 +1428,7 @@ export function BackupsPage() {
             )}
             {restoreMode === "live" && (
               <div className="space-y-3 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-canvas p-3 text-ink-secondary">
-                <div className="font-medium text-[#f2a2a2]">
+                <div className="font-medium text-[var(--status-critical-text)]">
                   Live restore overwrites declared Docker volumes for {restoreTarget.app_id}.
                 </div>
                 <label className="block">

@@ -198,7 +198,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
           />
           <p className="text-ink-secondary">
             Some values are clamped downward by active Tier-1 limits:{" "}
-            <span className="font-mono text-[#e5d08a]">{data.clamped_fields.join(", ")}</span>.
+            <span className="font-mono text-[var(--status-warning-text)]">{data.clamped_fields.join(", ")}</span>.
           </p>
         </div>
       )}
@@ -228,7 +228,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-subtle">
+            <thead className="border-b border-hairline bg-surface">
               <tr>
                 <th className="ui-th">Field</th>
                 <th className="ui-th">Manifest (T3)</th>
@@ -245,7 +245,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
                   <td className="ui-td ui-mono-id text-ink-muted">
                     {formatCell(row.manifest_value)}
                   </td>
-                  <td className="ui-td ui-mono-id text-[#9cc3f8]">
+                  <td className="ui-td ui-mono-id text-[var(--status-info-text)]">
                     {formatCell(row.override_value)}
                   </td>
                   <td className="ui-td ui-mono-id text-ink">
@@ -439,7 +439,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
                   type="button"
                   aria-label={`Remove env row ${idx + 1}`}
                   onClick={() => setEnvRows((prev) => prev.filter((_, i) => i !== idx))}
-                  className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-[#f2a2a2]"
+                  className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-[var(--status-critical-text)]"
                 >
                   <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                 </button>

@@ -129,7 +129,7 @@ export function AuditLogsPage() {
         <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-hairline bg-subtle">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
                   <th className="w-8 px-3 py-2.5" />
                   <th className="ui-th">Timestamp</th>

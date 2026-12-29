@@ -257,7 +257,7 @@ export function OverviewLifecycleTab({
 
       <section className="ui-panel overflow-hidden border-l-2 border-l-[var(--status-critical)] text-xs">
         <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-[#f2a2a2]">Danger Zone</h2>
+          <h2 className="text-xs font-semibold text-[var(--status-critical-text)]">Danger Zone</h2>
         </div>
         <div className="divide-y divide-hairline">
           <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
@@ -280,7 +280,7 @@ export function OverviewLifecycleTab({
 
           <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <div className="text-xs font-medium text-[#f2a2a2]">Purge Application</div>
+              <div className="text-xs font-medium text-[var(--status-critical-text)]">Purge Application</div>
               <p className="mt-0.5 text-[11px] text-ink-secondary">
                 Permanently destroys labeled containers, networks, and volumes. Optionally removes
                 images, project checkout, and encrypted secrets.
@@ -373,7 +373,7 @@ export function OverviewLifecycleTab({
         <form onSubmit={(ev) => void handlePurgeSubmit(ev)} className="space-y-4 text-xs">
           <div>
             <label htmlFor="purge-confirm-id" className="ui-label">
-              Type <span className="font-mono text-[#f2a2a2]">{app.app_id}</span> to confirm
+              Type <span className="font-mono text-[var(--status-critical-text)]">{app.app_id}</span> to confirm
             </label>
             <input
               id="purge-confirm-id"
@@ -385,7 +385,7 @@ export function OverviewLifecycleTab({
             />
           </div>
 
-          <label className="flex items-start gap-2 text-[#f2a2a2]">
+          <label className="flex items-start gap-2 text-[var(--status-critical-text)]">
             <input
               type="checkbox"
               checked={confirmDestroyVolumes}
@@ -412,7 +412,7 @@ export function OverviewLifecycleTab({
               />
               <span>Remove checked-out project directory</span>
             </label>
-            <label className="flex items-start gap-2 text-[#e5d08a]">
+            <label className="flex items-start gap-2 text-[var(--status-warning-text)]">
               <input
                 type="checkbox"
                 checked={removeSecrets}

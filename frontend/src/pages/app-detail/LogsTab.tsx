@@ -396,7 +396,7 @@ export function LogsTab({ app }: { app: AppDetail }) {
                 onClick={() => handleModeChange("live")}
                 className={`rounded px-2.5 py-0.5 font-medium transition-colors ${
                   mode === "live"
-                    ? "bg-subtle text-[#9bdba9]"
+                    ? "bg-subtle text-[var(--status-healthy-text)]"
                     : "text-ink-muted hover:text-ink-secondary"
                 }`}
               >
@@ -561,13 +561,13 @@ export function LogsTab({ app }: { app: AppDetail }) {
                   </span>
                   <span
                     className={`shrink-0 text-[10px] uppercase ${
-                      entry.stream === "stderr" ? "text-[#f2a2a2]" : "text-ink-muted"
+                      entry.stream === "stderr" ? "text-[var(--status-critical-text)]" : "text-ink-muted"
                     }`}
                   >
                     {entry.stream}
                   </span>
                   {entry.truncated && (
-                    <span className="shrink-0 rounded border border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] px-1 text-[10px] leading-4 text-[#e5d08a]">
+                    <span className="shrink-0 rounded border border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] px-1 text-[10px] leading-4 text-[var(--status-warning-text)]">
                       trunc
                     </span>
                   )}
@@ -602,7 +602,7 @@ export function LogsTab({ app }: { app: AppDetail }) {
               {filteredEntries.length === 1 ? "" : "s"}
             </span>
             {mode === "live" && liveTrimmed && (
-              <span className="text-[#e5d08a]">Showing newest 5,000 lines</span>
+              <span className="text-[var(--status-warning-text)]">Showing newest 5,000 lines</span>
             )}
           </div>
           <span className="font-mono">

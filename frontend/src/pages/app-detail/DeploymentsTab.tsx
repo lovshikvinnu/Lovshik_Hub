@@ -103,7 +103,7 @@ export function DeploymentsTab({
         <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-hairline bg-subtle">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
                   <th className="ui-th">Action</th>
                   <th className="ui-th">Status</th>
@@ -133,7 +133,7 @@ export function DeploymentsTab({
                     >
                       {dep.source_revision ? dep.source_revision.slice(0, 12) : "—"}
                     </td>
-                    <td className="ui-td text-[#f2a2a2]">
+                    <td className="ui-td text-[var(--status-critical-text)]">
                       {dep.failure_phase || dep.error_code
                         ? `${dep.failure_phase ?? "error"} / ${dep.error_code ?? ""}`
                         : "—"}
@@ -209,7 +209,7 @@ export function DeploymentsTab({
 
             {(detail.failure_phase || detail.error_code || detail.error_summary) && (
               <div className="rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle p-3 text-xs">
-                <div className="font-mono text-[11px] font-medium text-[#f2a2a2]">
+                <div className="font-mono text-[11px] font-medium text-[var(--status-critical-text)]">
                   Failure: {detail.failure_phase ?? "unknown"} ({detail.error_code ?? "error"})
                 </div>
                 {detail.error_summary && (
@@ -274,10 +274,10 @@ export function DeploymentsTab({
                   </tr>
                   {clampedFields.length > 0 && (
                     <tr>
-                      <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-[#e5d08a]">
+                      <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-[var(--status-warning-text)]">
                         clamped_fields
                       </th>
-                      <td className="px-3.5 py-2 font-mono text-[11px] text-[#e5d08a]">
+                      <td className="px-3.5 py-2 font-mono text-[11px] text-[var(--status-warning-text)]">
                         {clampedFields.join(", ")}
                       </td>
                     </tr>

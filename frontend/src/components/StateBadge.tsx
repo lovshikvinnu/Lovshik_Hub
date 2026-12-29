@@ -59,23 +59,23 @@ const DOT_CLASS: Record<DotTone, string> = {
 
 const STATUS_TEXT_CLASS: Record<DotTone, string> = {
   healthy: "text-ink",
-  warning: "text-[#e5d08a]",
-  critical: "text-[#f2a2a2]",
+  warning: "text-[var(--status-warning-text)]",
+  critical: "text-[var(--status-critical-text)]",
   info: "text-[#b6d3fb]",
   neutral: "text-ink-secondary",
 };
 
 const MICRO_TAG_CLASS: Record<string, string> = {
   local: "border-hairline bg-subtle text-ink-secondary",
-  s3: "border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] text-[#9cc3f8]",
+  s3: "border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
   layer1: "border-hairline bg-subtle text-ink-secondary",
   layer2: "border-hairline bg-subtle text-ink-secondary",
-  full: "border-[rgba(96,165,250,0.25)] bg-[rgba(59,130,246,0.08)] text-[#9cc3f8]",
-  drill: "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[#9bdba9]",
-  stage: "border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] text-[#e5d08a]",
-  live: "border-[rgba(239,68,68,0.28)] bg-[rgba(239,68,68,0.08)] text-[#f2a2a2]",
+  full: "border-[rgba(96,165,250,0.25)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
+  drill: "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)]",
+  stage: "border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] text-[var(--status-warning-text)]",
+  live: "border-[rgba(239,68,68,0.28)] bg-[rgba(239,68,68,0.08)] text-[var(--status-critical-text)]",
   manifest: "border-hairline bg-subtle text-ink-secondary",
-  override: "border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] text-[#9cc3f8]",
+  override: "border-[rgba(96,165,250,0.28)] bg-[rgba(59,130,246,0.08)] text-[var(--status-info-text)]",
   default: "border-hairline bg-canvas text-ink-muted",
 };
 

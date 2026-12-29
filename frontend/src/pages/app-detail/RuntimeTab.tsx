@@ -218,12 +218,12 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {metric?.oom_killed && (
-                          <span className="inline-flex items-center rounded border border-[rgba(239,68,68,0.3)] bg-[rgba(239,68,68,0.1)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[#f2a2a2]">
+                          <span className="inline-flex items-center rounded border border-[rgba(239,68,68,0.3)] bg-[rgba(239,68,68,0.1)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--status-critical-text)]">
                             OOM Killed
                           </span>
                         )}
                         {hasRestartLoop && (
-                          <span className="inline-flex items-center rounded border border-[rgba(239,68,68,0.3)] bg-[rgba(239,68,68,0.1)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[#f2a2a2]">
+                          <span className="inline-flex items-center rounded border border-[rgba(239,68,68,0.3)] bg-[rgba(239,68,68,0.1)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--status-critical-text)]">
                             Restart Loop
                           </span>
                         )}
@@ -326,7 +326,7 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                               key={net}
                               className={`rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none ${
                                 net === "hub_ingress"
-                                  ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[#9bdba9]"
+                                  ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)]"
                                   : "border-hairline bg-subtle text-ink-secondary"
                               }`}
                             >
