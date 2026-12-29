@@ -3,6 +3,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { BrandMark } from "../components/BrandMark";
 import { ProblemAlert } from "../components/ProblemAlert";
+import { ThemeToggle } from "../components/ThemeToggle";
 
 export function LoginPage() {
   const { status, login } = useAuth();
@@ -34,13 +35,19 @@ export function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-10">
-      <div className="ui-panel w-full max-w-[360px] p-6">
-        <div className="mb-6 flex items-center gap-2.5 border-b border-hairline pb-4">
+    <div className="relative flex min-h-screen items-center justify-center bg-canvas px-4 py-12">
+      <div className="fixed right-4 top-4 z-10">
+        <ThemeToggle compact />
+      </div>
+
+      <div className="ui-panel w-full max-w-[360px] p-7">
+        <div className="mb-6 flex items-center gap-2.5 border-b border-hairline pb-5">
           <BrandMark className="h-[18px] w-[18px] text-ink-secondary" />
           <div>
-            <h1 className="text-sm font-semibold tracking-tight text-ink">Lovshik Hub</h1>
-            <p className="text-[11px] text-ink-muted">Administrator sign-in</p>
+            <h1 className="text-[15px] font-semibold leading-5 tracking-[-0.015em] text-ink">
+              Lovshik Hub
+            </h1>
+            <p className="mt-0.5 text-[11px] text-ink-muted">Administrator sign-in</p>
           </div>
         </div>
 
@@ -81,13 +88,13 @@ export function LoginPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="ui-btn-primary w-full py-2 text-sm"
+            className="ui-btn-primary w-full py-2 text-[13px]"
           >
             {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
 
-        <p className="mt-5 border-t border-hairline pt-3.5 text-center text-[11px] text-ink-muted">
+        <p className="mt-6 border-t border-hairline pt-4 text-center text-[11px] text-ink-muted">
           Private control plane · HttpOnly cookie session
         </p>
       </div>
