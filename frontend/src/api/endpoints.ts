@@ -17,6 +17,10 @@ import type {
   BackupDispatchResponse,
   BackupHookApprovalResponse,
   BackupHookApproveRequest,
+  BackupOffsiteCheckRequest,
+  BackupOffsiteInitRequest,
+  BackupOffsitePruneRequest,
+  BackupOffsiteSyncRequest,
   BackupPruneRequest,
   BackupRepoStatusResponse,
   BackupResponse,
@@ -283,6 +287,7 @@ export interface BackupListFilters {
   status?: string;
   trigger_type?: string;
   group_id?: string;
+  repo_backend?: string;
   limit?: number;
   cursor?: string | null;
 }
@@ -317,6 +322,7 @@ export const backupsApi = {
     if (params.status) qs.set("status", params.status);
     if (params.trigger_type) qs.set("trigger_type", params.trigger_type);
     if (params.group_id) qs.set("group_id", params.group_id);
+    if (params.repo_backend) qs.set("repo_backend", params.repo_backend);
     return apiFetch<CursorPage<BackupResponse>>(`/api/v1/backups?${qs.toString()}`);
   },
   getBackup: (backupId: string) =>
@@ -328,6 +334,26 @@ export const backupsApi = {
     }),
   pruneBackups: (payload: BackupPruneRequest) =>
     apiFetch<BackupAsyncAcceptedResponse>("/api/v1/backups/prune", {
+      method: "POST",
+      body: payload,
+    }),
+  initOffsiteRepo: (payload: BackupOffsiteInitRequest) =>
+    apiFetch<RepoInitResponse>("/api/v1/backups/offsite/init", {
+      method: "POST",
+      body: payload,
+    }),
+  syncOffsiteBackups: (payload: BackupOffsiteSyncRequest = {}) =>
+    apiFetch<BackupAsyncAcceptedResponse>("/api/v1/backups/offsite/sync", {
+      method: "POST",
+      body: payload,
+    }),
+  checkOffsiteRepo: (payload: BackupOffsiteCheckRequest) =>
+    apiFetch<BackupAsyncAcceptedResponse>("/api/v1/backups/offsite/check", {
+      method: "POST",
+      body: payload,
+    }),
+  pruneOffsiteBackups: (payload: BackupOffsitePruneRequest) =>
+    apiFetch<BackupAsyncAcceptedResponse>("/api/v1/backups/offsite/prune", {
       method: "POST",
       body: payload,
     }),

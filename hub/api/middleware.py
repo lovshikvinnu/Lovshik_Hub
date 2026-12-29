@@ -42,8 +42,11 @@ def get_request_id(request: Request | None = None) -> str | None:
 class RequestIDMiddleware:
     """Pure ASGI middleware assigning and propagating X-Request-ID.
 
-    Note: M1 does not trust proxy forwarding headers such as X-Forwarded-For.
-    Future HTTP client IP logging must use the ASGI connection peer address.
+    Note: Lovshik Hub never trusts proxy forwarding headers such as
+    ``X-Forwarded-For`` or ``X-Real-IP``. Peer addresses come strictly from the
+    ASGI connection via ``hub.api.dependencies.get_client_ip``, which returns
+    ``None`` cleanly over Unix domain sockets (when ``request.client`` is
+    ``None``, empty, or a socket path).
     """
 
     def __init__(self, app: ASGIApp) -> None:

@@ -15,6 +15,7 @@ _TIME_UTC_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _TAG_RE = re.compile(r"^[a-zA-Z0-9:_./-]{1,64}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,63}$")
+_SNAPSHOT_ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
 
 
 def _safe_json_loads(raw: str | None, fallback: Any) -> Any:
@@ -25,6 +26,38 @@ def _safe_json_loads(raw: str | None, fallback: Any) -> Any:
         return parsed if isinstance(parsed, type(fallback)) else fallback
     except ValueError:
         return fallback
+
+
+class OffsiteRepoStatusResponse(BaseModel):
+    """Probed-plus-cached S3 offsite repository status (never includes credentials)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    auto_copy: bool = False
+    credentials_custody_ok: bool = False
+    credentials_custody_error: str | None = None
+    repo_initialized: bool = False
+    endpoint_host: str | None = None
+    sync_running: bool = False
+    check_running: bool = False
+    prune_running: bool = False
+    last_sync_at: datetime | None = None
+    last_sync_ok: bool | None = None
+    last_copied_count: int | None = None
+    last_skipped_count: int | None = None
+    last_sync_summary: str | None = None
+    last_check_at: datetime | None = None
+    last_check_ok: bool | None = None
+    last_check_subset: str | None = None
+    last_check_errors_found: bool | None = None
+    last_check_summary: str | None = None
+    last_prune_at: datetime | None = None
+    last_prune_dry_run: bool | None = None
+    last_prune_ok: bool | None = None
+    last_prune_kept_count: int | None = None
+    last_prune_removed_count: int | None = None
+    last_prune_summary: str | None = None
 
 
 class BackupRepoStatusResponse(BaseModel):
@@ -63,6 +96,88 @@ class BackupRepoStatusResponse(BaseModel):
     last_verified_at: datetime | None = None
     total_succeeded: int = 0
     failed_24h: int = 0
+    offsite: OffsiteRepoStatusResponse = Field(default_factory=OffsiteRepoStatusResponse)
+    offsite_enabled: bool = False
+    offsite_credentials_custody_ok: bool = False
+    offsite_credentials_custody_error: str | None = None
+    offsite_repo_initialized: bool = False
+    offsite_endpoint_host: str | None = None
+    offsite_sync_running: bool = False
+    last_offsite_sync_at: datetime | None = None
+    last_offsite_sync_ok: bool | None = None
+    last_offsite_copied_count: int | None = None
+    last_offsite_skipped_count: int | None = None
+    last_offsite_sync_summary: str | None = None
+    last_offsite_check_at: datetime | None = None
+    last_offsite_check_ok: bool | None = None
+    last_offsite_check_subset: str | None = None
+    last_offsite_check_errors_found: bool | None = None
+    last_offsite_check_summary: str | None = None
+    last_offsite_prune_at: datetime | None = None
+    last_offsite_prune_dry_run: bool | None = None
+    last_offsite_prune_ok: bool | None = None
+    last_offsite_prune_kept_count: int | None = None
+    last_offsite_prune_removed_count: int | None = None
+    last_offsite_prune_summary: str | None = None
+
+
+class BackupOffsiteInitRequest(BaseModel):
+    """Request payload for initializing the S3 offsite Restic repository."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm_init: bool
+
+
+class BackupOffsiteSyncRequest(BaseModel):
+    """Request payload for replicating succeeded local snapshots to S3 via ``restic copy``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_ids: list[str] | None = Field(default=None, max_length=100)
+    reason: str | None = Field(default=None, max_length=256)
+
+    @field_validator("snapshot_ids")
+    @classmethod
+    def _validate_snapshot_ids(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        for snap in value:
+            if snap.startswith("-") or not _SNAPSHOT_ID_RE.fullmatch(snap):
+                raise ValueError("Each snapshot_id must be 8..64 lowercase hex characters.")
+        return value
+
+
+class BackupOffsiteCheckRequest(BaseModel):
+    """Request payload for ``POST /api/v1/backups/offsite/check``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    read_data_subset: Literal["none", "5%", "10%", "all"] = "none"
+    reason: str | None = Field(default=None, max_length=256)
+
+
+class BackupOffsitePruneRequest(BaseModel):
+    """Request payload for ``POST /api/v1/backups/offsite/prune``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    keep_last: int = Field(default=7, ge=1, le=3650)
+    keep_daily: int = Field(default=7, ge=0, le=3650)
+    keep_weekly: int = Field(default=4, ge=0, le=3650)
+    keep_monthly: int = Field(default=6, ge=0, le=3650)
+    dry_run: bool = True
+    confirm_prune: bool = False
+    tags: list[str] = Field(default_factory=list, max_length=16)
+    reason: str | None = Field(default=None, max_length=256)
+
+    @field_validator("tags")
+    @classmethod
+    def _validate_offsite_tags(cls, value: list[str]) -> list[str]:
+        for tag in value:
+            if tag.startswith("-") or not _TAG_RE.fullmatch(tag):
+                raise ValueError("Invalid backup tag format.")
+        return value
 
 
 class RepoInitRequest(BaseModel):

@@ -20,6 +20,7 @@ from hub.agent.protocol import (
     RestoreBackupParams,
     RunBackupParams,
     RunPreBackupHookParams,
+    SyncBackupOffsiteParams,
 )
 from hub.agent.server import AgentServer, AgentServerConfig
 
@@ -37,8 +38,8 @@ class _FakeBackupManager:
     def get_repo_status(self, *, repo_busy: bool = False) -> dict[str, Any]:
         return {"backend": "local", "restic_available": True, "repo_busy": repo_busy}
 
-    def init_repo(self, *, confirm_init: bool) -> dict[str, Any]:
-        return {"backend": "local", "initialized": confirm_init, "already_initialized": False}
+    def init_repo(self, *, confirm_init: bool, repo_backend: str = "local") -> dict[str, Any]:
+        return {"backend": repo_backend, "initialized": confirm_init, "already_initialized": False}
 
     def run_pre_backup_hook(self, **_kwargs: Any) -> dict[str, Any]:
         return {"executed": True, "exit_code": 0, "timed_out": False, "output_excerpt": "ok"}
@@ -56,6 +57,9 @@ class _FakeBackupManager:
 
     def restore_backup(self, **_kwargs: Any) -> dict[str, Any]:
         return {"mode": "drill", "target_layer": "layer2", "tar_validated": True}
+
+    def sync_backup_offsite(self, **_kwargs: Any) -> dict[str, Any]:
+        return {"copied": [], "copied_count": 0, "skipped_count": 0, "duration_ms": 5, "output_excerpt": "ok"}
 
 
 def test_backup_semaphore_isolation_and_all_7_client_rpcs(tmp_path: Path) -> None:
@@ -107,6 +111,7 @@ def test_backup_semaphore_isolation_and_all_7_client_rpcs(tmp_path: Path) -> Non
             ("bkp-2", lambda: client.run_backup(RunBackupParams(backup_id="b2", layer="layer1", staging_subdir="b2"), request_id="bkp-2")),
             ("chk-busy", lambda: client.check_backup_repo(CheckBackupRepoParams(), request_id="chk-busy")),
             ("rst-busy", lambda: client.restore_backup(RestoreBackupParams(restore_job_id="r1", snapshot_id="abcdef12", target_layer="layer1", mode="drill"), request_id="rst-busy")),
+            ("sync-busy", lambda: client.sync_backup_offsite(SyncBackupOffsiteParams(snapshot_ids=["abcdef12"]), request_id="sync-busy")),
         ):
             with pytest.raises(AgentClientError) as exc_info:
                 fn()
@@ -123,6 +128,18 @@ def test_backup_semaphore_isolation_and_all_7_client_rpcs(tmp_path: Path) -> Non
         assert client.prune_backups(PruneBackupsParams(dry_run=True), request_id="pr-1")["dry_run"] is True
         assert client.check_backup_repo(CheckBackupRepoParams(read_data_subset="none"), request_id="chk-1")["ok"] is True
         assert client.restore_backup(RestoreBackupParams(restore_job_id="r2", snapshot_id="abcdef12", target_layer="layer2", mode="drill", app_id="akira", target_volumes=["akira_data"]), request_id="rst-1")["tar_validated"] is True
+        assert client.sync_backup_offsite(SyncBackupOffsiteParams(snapshot_ids=["abcdef12"]), request_id="sync-1", timeout_seconds=1800.0)["copied_count"] == 0
+
+        # repo_backend defaults to "local" on init/check/prune/restore.
+        assert InitBackupRepoParams(confirm_init=True).repo_backend == "local"
+        assert CheckBackupRepoParams().repo_backend == "local"
+        assert PruneBackupsParams().repo_backend == "local"
+        assert RestoreBackupParams(restore_job_id="r3", snapshot_id="abcdef12", target_layer="layer1", mode="drill").repo_backend == "local"
+
+        # Invalid snapshot IDs (including leading -) rejected.
+        for bad_snap in (["--from-repo"], ["UPPERHEX12"], ["short"], ["abcdef12!"]):
+            with pytest.raises(ValidationError):
+                SyncBackupOffsiteParams(snapshot_ids=bad_snap)
 
         # extra="forbid" rejects unexpected fields.
         with pytest.raises(ValidationError):

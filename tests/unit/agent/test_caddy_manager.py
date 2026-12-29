@@ -264,3 +264,92 @@ def test_caddy_manager_sync_route_reload_unreachable_rollback_and_symlink_snippe
         mgr_sym.sync_route(_make_upsert())
     with pytest.raises(CaddyValidateError, match="symlink"):
         mgr_sym.remove_route("akira")
+
+
+def test_caddy_manager_prod_validation_wrapper_omits_local_certs_and_renders_acme(
+    tmp_path: Path,
+) -> None:
+    snippets_dir = tmp_path / "caddy"
+    sites_dir = snippets_dir / "sites-enabled"
+    staging_dir = snippets_dir / "staging"
+    sites_dir.mkdir(parents=True)
+    staging_dir.mkdir(parents=True)
+
+    captured_wrapper: list[str] = []
+
+    class _CapturingContainer:
+        status = "running"
+
+        def exec_run(self, *, cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+            if cmd[1] == "validate":
+                wrapper_path = staging_dir / Path(cmd[3]).name
+                captured_wrapper.append(wrapper_path.read_text(encoding="utf-8"))
+                return SimpleNamespace(exit_code=0, output=b"valid")
+            return SimpleNamespace(exit_code=0, output=b"reloaded")
+
+    mgr_prod = CaddyManager(
+        caddy_snippets_dir=snippets_dir,
+        use_local_certs=False,
+        docker_client_factory=lambda: _FakeDockerClient(_CapturingContainer()),  # type: ignore[arg-type]
+    )
+    acme_params = _make_upsert(
+        domain_suffix="apps.example.invalid",
+        tls_mode="acme",
+    )
+    res = mgr_prod.sync_route(acme_params)
+    assert res["synced"] is True
+    assert res["hostname"] == "akira.apps.example.invalid"
+
+    assert len(captured_wrapper) == 1
+    assert "admin off" in captured_wrapper[0]
+    assert "local_certs" not in captured_wrapper[0]
+
+    rendered = (sites_dir / "akira.caddy").read_text(encoding="utf-8")
+    assert "akira.apps.example.invalid {" in rendered
+    assert "http://" not in rendered
+    assert "tls internal" not in rendered
+
+    # Dev default keeps local_certs in validate wrapper.
+    mgr_dev = CaddyManager(caddy_snippets_dir=snippets_dir)
+    assert "local_certs" in mgr_dev._build_validate_wrapper("akira")
+
+
+def test_caddy_manager_writes_0644_files_under_restrictive_umask(tmp_path: Path) -> None:
+    import os
+    import stat
+
+    snippets_dir = tmp_path / "caddy_umask"
+    snippets_dir.mkdir(mode=0o755)
+    observed_wrapper_modes: list[int] = []
+    observed_staged_snippet_modes: list[int] = []
+
+    class _ModeInspectingContainer:
+        status = "running"
+
+        def exec_run(self, *, cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+            if cmd[1] == "validate":
+                wrapper_path = snippets_dir / "staging" / Path(cmd[3]).name
+                staged_snippet = snippets_dir / "staging" / "akira.caddy"
+                observed_wrapper_modes.append(stat.S_IMODE(os.stat(wrapper_path).st_mode))
+                observed_staged_snippet_modes.append(stat.S_IMODE(os.stat(staged_snippet).st_mode))
+                return SimpleNamespace(exit_code=0, output=b"valid")
+            return SimpleNamespace(exit_code=0, output=b"reloaded")
+
+    old_umask = os.umask(0o077)
+    try:
+        mgr = CaddyManager(
+            caddy_snippets_dir=snippets_dir,
+            use_local_certs=False,
+            docker_client_factory=lambda: _FakeDockerClient(_ModeInspectingContainer()),  # type: ignore[arg-type]
+        )
+        res = mgr.sync_route(
+            _make_upsert(domain_suffix="apps.example.invalid", tls_mode="acme")
+        )
+        assert res["synced"] is True
+        assert stat.S_IMODE(os.stat(snippets_dir / "sites-enabled").st_mode) == 0o755
+        assert stat.S_IMODE(os.stat(snippets_dir / "staging").st_mode) == 0o755
+        assert observed_wrapper_modes == [0o644]
+        assert observed_staged_snippet_modes == [0o644]
+        assert stat.S_IMODE(os.stat(snippets_dir / "sites-enabled" / "akira.caddy").st_mode) == 0o644
+    finally:
+        os.umask(old_umask)

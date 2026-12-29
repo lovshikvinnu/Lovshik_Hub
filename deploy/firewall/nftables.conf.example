@@ -1,0 +1,66 @@
+#!/usr/sbin/nft -f
+# Lovshik Hub production nftables template.
+# Copy to /etc/nftables.conf and adjust WAN_IF / VPN_IF / SSH_PORT / ADMIN_PORT.
+# NOTE: Do NOT run `flush ruleset` blindly on hosts managed by Docker, as it
+# wipes Docker's NAT and bridge tables. Reload only Lovshik-owned tables below.
+
+define WAN_IF = "eth0"
+define VPN_IF = "tailscale0"
+define SSH_PORT = 22
+define ADMIN_PORT = 8443
+
+table inet lovshik_filter
+delete table inet lovshik_filter
+
+table inet lovshik_filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		# Loopback and established traffic
+		iif "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+
+		# Essential ICMP / ICMPv6 (path MTU discovery & neighbor discovery)
+		ip protocol icmp accept
+		ip6 nexthdr icmpv6 accept
+
+		# Rate-limited SSH administration
+		tcp dport $SSH_PORT ct state new limit rate 10/minute burst 10 packets accept
+
+		# Public managed application ingress (HTTP ACME + HTTPS)
+		iifname $WAN_IF tcp dport { 80, 443 } ct state new accept
+
+		# Hub Admin UI/API strictly on private VPN interface
+		iifname $VPN_IF tcp dport $ADMIN_PORT ct state new accept
+		iifname != $VPN_IF tcp dport $ADMIN_PORT drop
+	}
+
+	chain output {
+		type filter hook output priority filter; policy accept;
+	}
+}
+
+# Pre-Docker forward filter protecting container-published ports from WAN access.
+# Uses `ct original proto-dst` so DNAT port remappings cannot bypass rules.
+table inet lovshik_docker_guard
+delete table inet lovshik_docker_guard
+
+table inet lovshik_docker_guard {
+	chain forward {
+		type filter hook forward priority -1; policy accept;
+
+		ct state established,related accept
+		iif "lo" accept
+
+		# Permit Hub Admin port forwarding strictly via private VPN interface
+		iifname $VPN_IF meta l4proto tcp ct original proto-dst $ADMIN_PORT accept
+
+		# Permit only HTTP/HTTPS public ingress forwarded from WAN to hub-caddy
+		iifname $WAN_IF meta l4proto tcp ct original proto-dst { 80, 443 } accept
+
+		# Block non-VPN access to Hub Admin port and any other unexpected WAN DNAT port
+		iifname != $VPN_IF meta l4proto tcp ct original proto-dst $ADMIN_PORT drop
+		iifname $WAN_IF ct state new drop
+	}
+}

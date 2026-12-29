@@ -98,12 +98,19 @@ def resolve_session_factory(request: Request) -> sessionmaker[OrmSession] | None
 
 
 def get_client_ip(request: Request) -> str | None:
-    """Return the ASGI connection peer address without trusting forwarding headers."""
+    """Return the ASGI connection peer address without trusting forwarding headers.
+
+    Over Unix domain sockets (UDS), ASGI servers may supply ``client=None``, an
+    empty host, or a socket path; all normalize safely to ``None``.
+    """
     client = request.client
-    if client is None or not isinstance(client.host, str):
+    if client is None:
         return None
-    host = client.host.strip()
-    if not host:
+    raw_host = getattr(client, "host", None)
+    if not isinstance(raw_host, str):
+        return None
+    host = raw_host.strip()
+    if not host or host.startswith("/") or host.lower().startswith("unix:"):
         return None
     return host[:45]
 

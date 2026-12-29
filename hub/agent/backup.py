@@ -26,6 +26,7 @@ import tarfile
 import threading
 import time
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from hub.agent.backup_hooks import HookValidationError, validate_pre_backup_hook
 from hub.agent.docker_inspect import (
@@ -56,6 +57,21 @@ _MAX_RESTIC_STDERR_BYTES = 65_536  # 64 KiB
 _STREAM_CHUNK_BYTES = 65_536
 _VERSION_TIMEOUT_S = 5
 _STATUS_TIMEOUT_S = 10
+_MAX_S3_CREDS_FILE_BYTES = 4096
+_MAX_SYNC_SNAPSHOTS = 100
+_S3_ALLOWED_CRED_KEYS = frozenset(
+    {
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_DEFAULT_REGION",
+        "AWS_SESSION_TOKEN",
+    }
+)
+_S3_SECRET_CRED_KEYS = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+)
 
 _LAYER1_EXCLUDES: tuple[str, ...] = (
     "keys.txt",
@@ -179,6 +195,238 @@ class LocalResticRepository:
                 code=AgentErrorCode.SECURITY_VIOLATION,
                 phase="preflight",
             )
+
+
+def _scrub_secret_values(raw: bytes | str, secret_values: Sequence[str]) -> str:
+    """Replace transient exact secret values (len >= 4, longest-first) with ``[REDACTED]``."""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    candidates = sorted(
+        {v for v in secret_values if isinstance(v, str) and len(v) >= 4},
+        key=len,
+        reverse=True,
+    )
+    for val in candidates:
+        text = text.replace(val, "[REDACTED]")
+    return text
+
+
+def _match_snapshot_id(original_id: str, candidate_id: str) -> bool:
+    """Return True if two lowercase hex snapshot IDs match exactly or by 8+ char prefix."""
+    orig = original_id.strip().lower()
+    cand = candidate_id.strip().lower()
+    if len(orig) < 8 or len(cand) < 8:
+        return False
+    return orig == cand or orig.startswith(cand) or cand.startswith(orig)
+
+
+def load_s3_credentials_file(
+    path: Path,
+    *,
+    forbidden_roots: Sequence[Path] = (),
+) -> dict[str, str]:
+    """Validate 0600 custody and strictly parse AWS S3 credentials without shell evaluation."""
+    cred_path = Path(os.path.abspath(str(path)))
+    try:
+        st = os.lstat(cred_path)
+    except OSError as exc:
+        raise BackupError(
+            "S3_CREDENTIALS_MISSING",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        ) from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise BackupError(
+            "S3_CREDENTIALS_NOT_REGULAR",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        )
+    if st.st_uid != os.getuid():
+        raise BackupError(
+            "S3_CREDENTIALS_WRONG_OWNER",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        )
+    if (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+        raise BackupError(
+            "S3_CREDENTIALS_UNSAFE_MODE",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        )
+    if st.st_size <= 0:
+        raise BackupError(
+            "S3_CREDENTIALS_EMPTY",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        )
+    if st.st_size > _MAX_S3_CREDS_FILE_BYTES:
+        raise BackupError(
+            "S3_CREDENTIALS_TOO_LARGE",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        )
+
+    cred_real = Path(os.path.realpath(str(cred_path)))
+    for forbidden in forbidden_roots:
+        forb_real = Path(os.path.realpath(str(forbidden)))
+        if _is_within_or_equal(cred_real, forb_real):
+            raise BackupError(
+                "S3_CREDENTIALS_FORBIDDEN_LOCATION",
+                code=AgentErrorCode.SECURITY_VIOLATION,
+                phase="preflight",
+            )
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(cred_path, flags)
+    except OSError as exc:
+        raise BackupError(
+            "S3_CREDENTIALS_UNREADABLE",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        ) from exc
+    try:
+        fst = os.fstat(fd)
+        if (
+            not stat.S_ISREG(fst.st_mode)
+            or fst.st_dev != st.st_dev
+            or fst.st_ino != st.st_ino
+            or fst.st_uid != os.getuid()
+            or (stat.S_IMODE(fst.st_mode) & 0o077) != 0
+            or fst.st_size <= 0
+            or fst.st_size > _MAX_S3_CREDS_FILE_BYTES
+        ):
+            raise BackupError(
+                "S3_CREDENTIALS_CUSTODY_CHANGED",
+                code=AgentErrorCode.SECURITY_VIOLATION,
+                phase="preflight",
+            )
+        raw_bytes = os.read(fd, _MAX_S3_CREDS_FILE_BYTES + 1)
+    finally:
+        os.close(fd)
+
+    if len(raw_bytes) > _MAX_S3_CREDS_FILE_BYTES or b"\x00" in raw_bytes:
+        raise BackupError(
+            "S3_CREDENTIALS_INVALID_FORMAT",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        )
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BackupError(
+            "S3_CREDENTIALS_INVALID_FORMAT",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        ) from exc
+
+    parsed: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") or line.startswith("export\t") or "=" not in line:
+            raise BackupError(
+                "S3_CREDENTIALS_INVALID_FORMAT",
+                code=AgentErrorCode.SECURITY_VIOLATION,
+                phase="preflight",
+            )
+        key, raw_val = line.split("=", 1)
+        if key != key.strip() or not key or key not in _S3_ALLOWED_CRED_KEYS:
+            raise BackupError(
+                "S3_CREDENTIALS_INVALID_KEY",
+                code=AgentErrorCode.SECURITY_VIOLATION,
+                phase="preflight",
+            )
+        if key in parsed:
+            raise BackupError(
+                "S3_CREDENTIALS_DUPLICATE_KEY",
+                code=AgentErrorCode.SECURITY_VIOLATION,
+                phase="preflight",
+            )
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if "\r" in val or "\n" in val or "\x00" in val or "$" in val:
+            raise BackupError(
+                "S3_CREDENTIALS_INVALID_FORMAT",
+                code=AgentErrorCode.SECURITY_VIOLATION,
+                phase="preflight",
+            )
+        parsed[key] = val
+
+    if not parsed.get("AWS_ACCESS_KEY_ID") or not parsed.get("AWS_SECRET_ACCESS_KEY"):
+        raise BackupError(
+            "S3_CREDENTIALS_MISSING_REQUIRED_KEYS",
+            code=AgentErrorCode.SECURITY_VIOLATION,
+            phase="preflight",
+        )
+    return parsed
+
+
+class S3ResticRepository:
+    """S3-compatible offsite Restic repository backend (never caches secret values)."""
+
+    backend_name = "s3"
+
+    def __init__(
+        self,
+        *,
+        endpoint_url: str,
+        bucket: str,
+        prefix: str = "",
+        region: str = "us-east-1",
+        credentials_file: Path,
+        forbidden_key_roots: Sequence[Path] = (),
+    ) -> None:
+        norm_endpoint = endpoint_url.strip().rstrip("/")
+        parsed = urlsplit(norm_endpoint)
+        if parsed.scheme.lower() not in ("https", "http") or not parsed.hostname:
+            raise BackupError(
+                "S3 endpoint URL is invalid.",
+                code=AgentErrorCode.VALIDATION_ERROR,
+                phase="preflight",
+            )
+        self._endpoint_host = parsed.hostname
+        self._region = region.strip().lower() or "us-east-1"
+        self._credentials_file = Path(os.path.abspath(str(credentials_file)))
+        self._forbidden_key_roots = tuple(
+            Path(os.path.realpath(str(r))) for r in forbidden_key_roots
+        )
+        norm_prefix = prefix.strip().strip("/")
+        base_uri = f"s3:{norm_endpoint}/{bucket.strip()}"
+        self.repository_target = f"{base_uri}/{norm_prefix}" if norm_prefix else base_uri
+
+    @property
+    def endpoint_host(self) -> str:
+        """Safe hostname-only representation for status views."""
+        return self._endpoint_host
+
+    @property
+    def region(self) -> str:
+        return self._region
+
+    @property
+    def credentials_file(self) -> Path:
+        return self._credentials_file
+
+    def env_overrides(self) -> dict[str, str]:
+        # Credentials are loaded transiently per subprocess call and cleared in finally:.
+        return {}
+
+    def load_credentials(self) -> dict[str, str]:
+        """Load and validate transient S3 credentials from the 0600 file."""
+        return load_s3_credentials_file(
+            self._credentials_file,
+            forbidden_roots=self._forbidden_key_roots,
+        )
+
+    def validate_target_for_init(self) -> None:
+        creds = self.load_credentials()
+        creds.clear()
+
+    def validate_target_exists(self) -> None:
+        creds = self.load_credentials()
+        creds.clear()
 
 
 def _is_within_or_equal(candidate: Path, root: Path) -> bool:
@@ -689,9 +937,17 @@ class BackupManager:
         which_fn: Callable[[str], str | None] = shutil.which,
         disk_usage_fn: Callable[[str], Any] = shutil.disk_usage,
         clock: Callable[[], float] = time.monotonic,
+        s3_backend: S3ResticRepository | None = None,
+        s3_password_file: Path | None = None,
     ) -> None:
         self._backend = backend
         self._password_file = Path(os.path.abspath(str(password_file)))
+        self._s3_backend = s3_backend
+        self._s3_password_file = (
+            self._password_file
+            if s3_password_file is None
+            else Path(os.path.abspath(str(s3_password_file)))
+        )
         self._staging_dir = Path(os.path.abspath(str(staging_dir)))
         self._restore_drill_dir = Path(os.path.abspath(str(restore_drill_dir)))
         self._config_dir = Path(os.path.abspath(str(config_dir)))
@@ -739,9 +995,9 @@ class BackupManager:
         match = _VERSION_RE.search(text)
         return True, (match.group(1) if match else text.strip()[:32] or None)
 
-    def _verify_password_file(self) -> Path:
+    def _verify_password_file_path(self, pw_path: Path) -> Path:
         try:
-            st = os.lstat(self._password_file)
+            st = os.lstat(pw_path)
         except OSError as exc:
             raise BackupError(
                 "PASSWORD_FILE_MISSING",
@@ -773,7 +1029,7 @@ class BackupManager:
                 phase="preflight",
             )
 
-        pw_real = Path(os.path.realpath(str(self._password_file)))
+        pw_real = Path(os.path.realpath(str(pw_path)))
         for forbidden in self._forbidden_key_roots:
             if _is_within_or_equal(pw_real, forbidden):
                 raise BackupError(
@@ -781,19 +1037,86 @@ class BackupManager:
                     code=AgentErrorCode.SECURITY_VIOLATION,
                     phase="preflight",
                 )
-        return self._password_file
+        return pw_path
 
-    def _restic_env(self) -> dict[str, str]:
-        pw_file = self._verify_password_file()
+    def _verify_password_file(self) -> Path:
+        return self._verify_password_file_path(self._password_file)
+
+    def _select_backend(self, repo_backend: str) -> tuple[BackupRepositoryBackend, Path]:
+        if repo_backend == "local":
+            return self._backend, self._password_file
+        if repo_backend == "s3":
+            if self._s3_backend is None:
+                raise BackupError(
+                    "S3 offsite backup backend is not enabled.",
+                    code=AgentErrorCode.VALIDATION_ERROR,
+                    phase="preflight",
+                )
+            return self._s3_backend, self._s3_password_file
+        raise BackupError(
+            f"Unsupported repo_backend: {repo_backend!r}.",
+            code=AgentErrorCode.VALIDATION_ERROR,
+            phase="validation",
+        )
+
+    def _build_repo_env(
+        self,
+        repo_backend: str,
+        *,
+        include_from_local: bool = False,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """Return ``(subprocess_env, transient_creds)``; caller must clear ``transient_creds``."""
+        backend, pw_path = self._select_backend(repo_backend)
+        verified_pw = self._verify_password_file_path(pw_path)
         cache_dir = self._runtime_dir / "restic-cache"
-        env = {
+        env: dict[str, str] = {
             "PATH": os.environ.get("PATH", ""),
             "HOME": os.environ.get("HOME", ""),
-            "RESTIC_REPOSITORY": self._backend.repository_target,
-            "RESTIC_PASSWORD_FILE": str(pw_file),
+            "RESTIC_REPOSITORY": backend.repository_target,
+            "RESTIC_PASSWORD_FILE": str(verified_pw),
             "RESTIC_CACHE_DIR": str(cache_dir),
         }
-        env.update(self._backend.env_overrides())
+        transient_creds: dict[str, str] = {}
+        if repo_backend == "s3":
+            assert self._s3_backend is not None
+            transient_creds = self._s3_backend.load_credentials()
+            env["AWS_ACCESS_KEY_ID"] = transient_creds["AWS_ACCESS_KEY_ID"]
+            env["AWS_SECRET_ACCESS_KEY"] = transient_creds["AWS_SECRET_ACCESS_KEY"]
+            env["AWS_DEFAULT_REGION"] = (
+                transient_creds.get("AWS_DEFAULT_REGION") or self._s3_backend.region
+            )
+            if transient_creds.get("AWS_SESSION_TOKEN"):
+                env["AWS_SESSION_TOKEN"] = transient_creds["AWS_SESSION_TOKEN"]
+        else:
+            env.update(backend.env_overrides())
+
+        if include_from_local:
+            local_pw = self._verify_password_file()
+            env["RESTIC_FROM_REPOSITORY"] = self._backend.repository_target
+            env["RESTIC_FROM_PASSWORD_FILE"] = str(local_pw)
+        return env, transient_creds
+
+    @staticmethod
+    def _transient_secret_values(transient_creds: dict[str, str]) -> list[str]:
+        return [
+            transient_creds[k]
+            for k in _S3_SECRET_CRED_KEYS
+            if transient_creds.get(k)
+        ]
+
+    def _scrub_with_creds(
+        self,
+        raw: bytes | str,
+        transient_creds: dict[str, str],
+        *,
+        max_bytes: int | None = None,
+    ) -> str:
+        secrets = self._transient_secret_values(transient_creds)
+        pre_scrubbed = _scrub_secret_values(raw, secrets) if secrets else raw
+        return self._scrub_excerpt(pre_scrubbed, max_bytes=max_bytes)
+
+    def _restic_env(self) -> dict[str, str]:
+        env, _creds = self._build_repo_env("local")
         return env
 
     def _scrub_excerpt(self, raw: bytes | str, *, max_bytes: int | None = None, exact_pattern: re.Pattern[str] | None = None) -> str:
@@ -814,9 +1137,15 @@ class BackupManager:
         except OSError:
             return False, 0
 
-    def _is_repo_initialized(self, *, env: dict[str, str]) -> bool:
+    def _is_repo_initialized(
+        self,
+        *,
+        env: dict[str, str],
+        backend: BackupRepositoryBackend | None = None,
+    ) -> bool:
+        target_backend = self._backend if backend is None else backend
         try:
-            self._backend.validate_target_exists()
+            target_backend.validate_target_exists()
         except BackupError:
             return False
         try:
@@ -828,6 +1157,57 @@ class BackupManager:
             return getattr(proc, "returncode", 1) == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
+
+    def _list_repo_snapshots(
+        self,
+        *,
+        env: dict[str, str],
+        transient_creds: dict[str, str],
+        phase: str = "sync",
+    ) -> list[dict[str, Any]]:
+        try:
+            proc = self._runner(
+                [self._restic_binary, "snapshots", "--json"],
+                env=env,
+                timeout_s=min(self._cmd_timeout_s, 120),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BackupError(
+                "Restic snapshots query failed or timed out.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase=phase,
+                retryable=True,
+            ) from exc
+        if getattr(proc, "returncode", 1) != 0:
+            err_excerpt = self._scrub_with_creds(
+                getattr(proc, "stderr", b""),
+                transient_creds,
+                max_bytes=4096,
+            )
+            raise BackupError(
+                f"Restic snapshots query failed: {err_excerpt}" if err_excerpt else "Restic snapshots query failed.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase=phase,
+            )
+        raw_out = getattr(proc, "stdout", b"")
+        text = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, (bytes, bytearray)) else str(raw_out)
+        if not text.strip():
+            return []
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            raise BackupError(
+                "Restic snapshots query returned invalid JSON.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase=phase,
+            ) from exc
+        if not isinstance(parsed, list):
+            raise BackupError(
+                "Restic snapshots query returned invalid JSON.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase=phase,
+            )
+        return [item for item in parsed if isinstance(item, dict)]
 
     def _validate_tags(self, tags: Sequence[str]) -> list[str]:
         if len(tags) > _MAX_BACKUP_TAGS:
@@ -866,6 +1246,34 @@ class BackupManager:
             repo_init = self._is_repo_initialized(env=env)
 
         free_ok, free_bytes = self._check_free_space()
+        offsite_status: dict[str, Any] = {
+            "enabled": False,
+            "credentials_custody_ok": False,
+            "credentials_custody_error": None,
+            "repo_initialized": False,
+            "endpoint_host": None,
+        }
+        if self._s3_backend is not None:
+            offsite_status["enabled"] = True
+            offsite_status["endpoint_host"] = self._s3_backend.endpoint_host
+            s3_creds: dict[str, str] = {}
+            try:
+                s3_env, s3_creds = self._build_repo_env("s3")
+                offsite_status["credentials_custody_ok"] = True
+                if restic_ok:
+                    offsite_status["repo_initialized"] = self._is_repo_initialized(
+                        env=s3_env,
+                        backend=self._s3_backend,
+                    )
+            except BackupError as exc:
+                offsite_status["credentials_custody_error"] = self._scrub_with_creds(
+                    str(exc),
+                    s3_creds,
+                    max_bytes=256,
+                )
+            finally:
+                s3_creds.clear()
+
         return {
             "backend": self._backend.backend_name,
             "restic_available": restic_ok,
@@ -876,10 +1284,16 @@ class BackupManager:
             "repo_busy": bool(repo_busy),
             "free_bytes_ok": free_ok,
             "free_bytes": free_bytes,
+            "offsite": offsite_status,
         }
 
-    def init_repo(self, *, confirm_init: bool) -> dict[str, Any]:
-        """Initialize the local Restic repository idempotently under strict custody checks."""
+    def init_repo(
+        self,
+        *,
+        confirm_init: bool,
+        repo_backend: str = "local",
+    ) -> dict[str, Any]:
+        """Initialize the local or S3 Restic repository idempotently under strict custody checks."""
         if confirm_init is not True:
             raise BackupError(
                 "Repository initialization requires confirm_init=True.",
@@ -894,6 +1308,77 @@ class BackupManager:
                 phase="preflight",
                 retryable=True,
             )
+
+        if repo_backend == "s3":
+            target_backend, _pw = self._select_backend("s3")
+            local_env = self._restic_env()
+            if not self._is_repo_initialized(env=local_env, backend=self._backend):
+                raise BackupError(
+                    "Local Restic repository must be initialized before initializing S3 offsite repo.",
+                    code=AgentErrorCode.VALIDATION_ERROR,
+                    phase="preflight",
+                )
+            s3_creds: dict[str, str] = {}
+            try:
+                env, s3_creds = self._build_repo_env("s3", include_from_local=True)
+                target_backend.validate_target_for_init()
+                if self._is_repo_initialized(env=env, backend=target_backend):
+                    return {
+                        "backend": "s3",
+                        "initialized": True,
+                        "already_initialized": True,
+                        "restic_version": restic_ver,
+                    }
+                try:
+                    proc = self._runner(
+                        [
+                            self._restic_binary,
+                            "init",
+                            "--from-repo",
+                            self._backend.repository_target,
+                            "--from-password-file",
+                            str(self._verify_password_file()),
+                            "--copy-chunker-params",
+                        ],
+                        env=env,
+                        timeout_s=60,
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    raise BackupError(
+                        "S3 Restic repository initialization failed or timed out.",
+                        code=AgentErrorCode.INTERNAL_ERROR,
+                        phase="init",
+                        retryable=True,
+                    ) from exc
+                if getattr(proc, "returncode", 1) != 0:
+                    err_excerpt = self._scrub_with_creds(
+                        getattr(proc, "stderr", b"") or getattr(proc, "stdout", b""),
+                        s3_creds,
+                        max_bytes=4096,
+                    )
+                    raise BackupError(
+                        f"S3 Restic repository initialization failed: {err_excerpt}"
+                        if err_excerpt
+                        else "S3 Restic repository initialization failed.",
+                        code=AgentErrorCode.INTERNAL_ERROR,
+                        phase="init",
+                    )
+                return {
+                    "backend": "s3",
+                    "initialized": True,
+                    "already_initialized": False,
+                    "restic_version": restic_ver,
+                }
+            finally:
+                s3_creds.clear()
+
+        if repo_backend != "local":
+            raise BackupError(
+                f"Unsupported repo_backend: {repo_backend!r}.",
+                code=AgentErrorCode.VALIDATION_ERROR,
+                phase="validation",
+            )
+
         env = self._restic_env()
         self._backend.validate_target_for_init()
 
@@ -944,6 +1429,174 @@ class BackupManager:
             "already_initialized": False,
             "restic_version": restic_ver,
         }
+
+    def sync_backup_offsite(
+        self,
+        *,
+        snapshot_ids: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Copy local Restic snapshots to S3 via ``restic copy`` with exact secret redaction."""
+        started = self._clock()
+        clean_ids: list[str] | None = None
+        if snapshot_ids is not None:
+            if len(snapshot_ids) > _MAX_SYNC_SNAPSHOTS:
+                raise BackupError(
+                    f"At most {_MAX_SYNC_SNAPSHOTS} snapshot IDs may be copied per sync.",
+                    code=AgentErrorCode.VALIDATION_ERROR,
+                    phase="validation",
+                )
+            clean_ids = []
+            for raw_id in snapshot_ids:
+                if (
+                    not isinstance(raw_id, str)
+                    or raw_id.startswith("-")
+                    or not _SNAPSHOT_ID_RE.fullmatch(raw_id)
+                ):
+                    raise BackupError(
+                        "Invalid snapshot_id format for offsite copy.",
+                        code=AgentErrorCode.VALIDATION_ERROR,
+                        phase="validation",
+                    )
+                if raw_id not in clean_ids:
+                    clean_ids.append(raw_id)
+
+        restic_ok, _ver = self._probe_restic_binary()
+        if not restic_ok:
+            raise BackupError(
+                "Restic binary is unavailable on this host.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase="preflight",
+                retryable=True,
+            )
+        target_backend, _pw = self._select_backend("s3")
+        local_env = self._restic_env()
+        if not self._is_repo_initialized(env=local_env, backend=self._backend):
+            raise BackupError(
+                "Local Restic repository is not initialized.",
+                code=AgentErrorCode.VALIDATION_ERROR,
+                phase="preflight",
+            )
+
+        s3_creds: dict[str, str] = {}
+        try:
+            s3_env, s3_creds = self._build_repo_env("s3", include_from_local=True)
+            target_backend.validate_target_exists()
+            if not self._is_repo_initialized(env=s3_env, backend=target_backend):
+                raise BackupError(
+                    "S3 offsite Restic repository is not initialized.",
+                    code=AgentErrorCode.VALIDATION_ERROR,
+                    phase="preflight",
+                )
+
+            candidate_local_ids = clean_ids
+            if candidate_local_ids is None:
+                local_snaps = self._list_repo_snapshots(
+                    env=local_env,
+                    transient_creds={},
+                    phase="sync",
+                )
+                candidate_local_ids = [
+                    str(s.get("id") or "")
+                    for s in local_snaps
+                    if isinstance(s.get("id"), str) and s.get("id")
+                ]
+
+            before_snaps = self._list_repo_snapshots(
+                env=s3_env,
+                transient_creds=s3_creds,
+                phase="sync",
+            )
+            before_ids = {
+                str(s.get("id") or s.get("short_id"))
+                for s in before_snaps
+                if s.get("id") or s.get("short_id")
+            }
+            before_originals = [
+                str(s.get("original"))
+                for s in before_snaps
+                if isinstance(s.get("original"), str) and s.get("original")
+            ]
+
+            copy_argv = [
+                self._restic_binary,
+                "copy",
+                "--from-repo",
+                self._backend.repository_target,
+                "--from-password-file",
+                str(self._verify_password_file()),
+            ]
+            if clean_ids:
+                copy_argv.extend(clean_ids)
+
+            try:
+                proc = self._runner(
+                    copy_argv,
+                    env=s3_env,
+                    timeout_s=self._cmd_timeout_s,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise BackupError(
+                    "Offsite restic copy failed or timed out.",
+                    code=AgentErrorCode.INTERNAL_ERROR,
+                    phase="sync",
+                    retryable=True,
+                ) from exc
+
+            raw_out = getattr(proc, "stdout", b"")
+            raw_err = getattr(proc, "stderr", b"")
+            scrubbed_out = self._scrub_with_creds(raw_out, s3_creds, max_bytes=16_384)
+            scrubbed_err = self._scrub_with_creds(raw_err, s3_creds, max_bytes=4096)
+
+            if getattr(proc, "returncode", 1) != 0:
+                detail = scrubbed_err or scrubbed_out
+                raise BackupError(
+                    f"Offsite restic copy failed: {detail}" if detail else "Offsite restic copy failed.",
+                    code=AgentErrorCode.INTERNAL_ERROR,
+                    phase="sync",
+                )
+
+            after_snaps = self._list_repo_snapshots(
+                env=s3_env,
+                transient_creds=s3_creds,
+                phase="sync",
+            )
+            copied: list[dict[str, str]] = []
+            for snap in after_snaps:
+                tgt_id = str(snap.get("id") or snap.get("short_id") or "")
+                if not tgt_id or tgt_id in before_ids:
+                    continue
+                orig_raw = str(snap.get("original") or "")
+                matched_src = orig_raw
+                if candidate_local_ids and orig_raw:
+                    for cid in candidate_local_ids:
+                        if _match_snapshot_id(orig_raw, cid):
+                            matched_src = cid
+                            break
+                if matched_src:
+                    copied.append(
+                        {
+                            "source_snapshot_id": matched_src,
+                            "target_snapshot_id": tgt_id,
+                        }
+                    )
+
+            copied_sources = [pair["source_snapshot_id"] for pair in copied]
+            skipped_count = 0
+            for cid in candidate_local_ids:
+                already_present = any(_match_snapshot_id(orig, cid) for orig in before_originals)
+                just_copied = any(_match_snapshot_id(cs, cid) for cs in copied_sources)
+                if already_present and not just_copied:
+                    skipped_count += 1
+
+            return {
+                "copied": copied,
+                "copied_count": len(copied),
+                "skipped_count": skipped_count,
+                "duration_ms": int((self._clock() - started) * 1000),
+                "output_excerpt": scrubbed_out,
+            }
+        finally:
+            s3_creds.clear()
 
     def run_pre_backup_hook(
         self,
@@ -1518,6 +2171,7 @@ class BackupManager:
         dry_run: bool = True,
         confirm_prune: bool = False,
         tags: Sequence[str] = (),
+        repo_backend: str = "local",
     ) -> dict[str, Any]:
         """Run ``restic forget`` retention with optional ``--prune``."""
         if not dry_run and confirm_prune is not True:
@@ -1532,64 +2186,82 @@ class BackupManager:
                 code=AgentErrorCode.VALIDATION_ERROR,
                 phase="validation",
             )
-        env = self._restic_env()
-        self._backend.validate_target_exists()
-        argv = [
-            self._restic_binary,
-            "forget",
-            "--json",
-            "--group-by",
-            "tags",
-            "--keep-last",
-            str(keep_last),
-            "--keep-daily",
-            str(keep_daily),
-            "--keep-weekly",
-            str(keep_weekly),
-            "--keep-monthly",
-            str(keep_monthly),
-            "--dry-run" if dry_run else "--prune",
-        ]
-        for t in self._validate_tags(tags):
-            argv.extend(["--tag", t])
+        backend, _pw = self._select_backend(repo_backend)
+        transient_creds: dict[str, str] = {}
         try:
-            proc = self._runner(argv, env=env, timeout_s=min(self._cmd_timeout_s, 600))
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise BackupError(
-                "Restic forget/prune failed or timed out.",
-                code=AgentErrorCode.INTERNAL_ERROR,
-                phase="prune",
-            ) from exc
-        if getattr(proc, "returncode", 1) != 0:
-            raise BackupError(
-                "Restic forget/prune command failed.",
-                code=AgentErrorCode.INTERNAL_ERROR,
-                phase="prune",
-            )
-        raw_out = getattr(proc, "stdout", b"")
-        pruned_ids: list[str] = []
-        kept_count = 0
-        try:
-            parsed = json.loads(raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, (bytes, bytearray)) else str(raw_out))
-            groups = parsed if isinstance(parsed, list) else []
-            for grp in groups:
-                if not isinstance(grp, dict):
-                    continue
-                kept_count += len(grp.get("keep") or [])
-                for rem in grp.get("remove") or []:
-                    if isinstance(rem, dict) and rem.get("id"):
-                        pruned_ids.append(str(rem["id"]))
-        except ValueError:
-            pass
-        return {
-            "dry_run": bool(dry_run),
-            "pruned_snapshot_ids": pruned_ids,
-            "kept_count": kept_count,
-            "removed_count": len(pruned_ids),
-            "output_excerpt": self._scrub_excerpt(raw_out, max_bytes=16_384),
-        }
+            env, transient_creds = self._build_repo_env(repo_backend)
+            backend.validate_target_exists()
+            argv = [
+                self._restic_binary,
+                "forget",
+                "--json",
+                "--group-by",
+                "tags",
+                "--keep-last",
+                str(keep_last),
+                "--keep-daily",
+                str(keep_daily),
+                "--keep-weekly",
+                str(keep_weekly),
+                "--keep-monthly",
+                str(keep_monthly),
+                "--dry-run" if dry_run else "--prune",
+            ]
+            for t in self._validate_tags(tags):
+                argv.extend(["--tag", t])
+            try:
+                proc = self._runner(argv, env=env, timeout_s=min(self._cmd_timeout_s, 600))
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise BackupError(
+                    "Restic forget/prune failed or timed out.",
+                    code=AgentErrorCode.INTERNAL_ERROR,
+                    phase="prune",
+                ) from exc
+            raw_out = getattr(proc, "stdout", b"")
+            raw_err = getattr(proc, "stderr", b"")
+            if getattr(proc, "returncode", 1) != 0:
+                detail = self._scrub_with_creds(raw_err or raw_out, transient_creds, max_bytes=4096)
+                raise BackupError(
+                    f"Restic forget/prune command failed: {detail}"
+                    if (repo_backend == "s3" and detail)
+                    else "Restic forget/prune command failed.",
+                    code=AgentErrorCode.INTERNAL_ERROR,
+                    phase="prune",
+                )
+            pruned_ids: list[str] = []
+            kept_count = 0
+            try:
+                parsed = json.loads(
+                    raw_out.decode("utf-8", errors="replace")
+                    if isinstance(raw_out, (bytes, bytearray))
+                    else str(raw_out)
+                )
+                groups = parsed if isinstance(parsed, list) else []
+                for grp in groups:
+                    if not isinstance(grp, dict):
+                        continue
+                    kept_count += len(grp.get("keep") or [])
+                    for rem in grp.get("remove") or []:
+                        if isinstance(rem, dict) and rem.get("id"):
+                            pruned_ids.append(str(rem["id"]))
+            except ValueError:
+                pass
+            return {
+                "dry_run": bool(dry_run),
+                "pruned_snapshot_ids": pruned_ids,
+                "kept_count": kept_count,
+                "removed_count": len(pruned_ids),
+                "output_excerpt": self._scrub_with_creds(raw_out, transient_creds, max_bytes=16_384),
+            }
+        finally:
+            transient_creds.clear()
 
-    def check_repo(self, *, read_data_subset: str = "none") -> dict[str, Any]:
+    def check_repo(
+        self,
+        *,
+        read_data_subset: str = "none",
+        repo_backend: str = "local",
+    ) -> dict[str, Any]:
         """Run ``restic check --json`` with optional data subset verification."""
         if read_data_subset not in ("none", "5%", "10%", "all"):
             raise BackupError(
@@ -1597,31 +2269,46 @@ class BackupManager:
                 code=AgentErrorCode.VALIDATION_ERROR,
                 phase="validation",
             )
-        env = self._restic_env()
-        self._backend.validate_target_exists()
-        argv = [self._restic_binary, "check", "--json"]
-        if read_data_subset == "all":
-            argv.append("--read-data")
-        elif read_data_subset in ("5%", "10%"):
-            argv.append(f"--read-data-subset={read_data_subset}")
+        backend, _pw = self._select_backend(repo_backend)
+        transient_creds: dict[str, str] = {}
         try:
-            proc = self._runner(argv, env=env, timeout_s=min(self._cmd_timeout_s, 600))
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise BackupError(
-                "Restic check failed or timed out.",
-                code=AgentErrorCode.INTERNAL_ERROR,
-                phase="check",
-            ) from exc
-        raw_out = getattr(proc, "stdout", b"")
-        errors_found = getattr(proc, "returncode", 1) != 0
-        return {
-            "ok": not errors_found,
-            "read_data_subset": read_data_subset,
-            "errors_found": errors_found,
-            "summary_excerpt": self._scrub_excerpt(raw_out, max_bytes=16_384),
-        }
+            env, transient_creds = self._build_repo_env(repo_backend)
+            backend.validate_target_exists()
+            argv = [self._restic_binary, "check", "--json"]
+            if read_data_subset == "all":
+                argv.append("--read-data")
+            elif read_data_subset in ("5%", "10%"):
+                argv.append(f"--read-data-subset={read_data_subset}")
+            try:
+                proc = self._runner(argv, env=env, timeout_s=min(self._cmd_timeout_s, 600))
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise BackupError(
+                    "Restic check failed or timed out.",
+                    code=AgentErrorCode.INTERNAL_ERROR,
+                    phase="check",
+                ) from exc
+            raw_out = getattr(proc, "stdout", b"")
+            raw_err = getattr(proc, "stderr", b"")
+            errors_found = getattr(proc, "returncode", 1) != 0
+            excerpt_src = raw_out if raw_out else raw_err
+            return {
+                "ok": not errors_found,
+                "read_data_subset": read_data_subset,
+                "errors_found": errors_found,
+                "summary_excerpt": self._scrub_with_creds(excerpt_src, transient_creds, max_bytes=16_384),
+            }
+        finally:
+            transient_creds.clear()
 
-    def _apply_safe_restore_modes(self, target_dir: Path) -> tuple[bool, bool, int, int, int, dict[str, str]]:
+    def _apply_safe_restore_modes(
+        self,
+        target_dir: Path,
+        *,
+        dir_mode: int | None = None,
+        file_mode: int | None = None,
+    ) -> tuple[bool, bool, int, int, int, dict[str, str]]:
+        effective_dir_mode = self._dir_mode if dir_mode is None else dir_mode
+        effective_file_mode = self._file_mode if file_mode is None else file_mode
         target_real = Path(os.path.realpath(str(target_dir)))
         hub_db_present = False
         manifest_present = False
@@ -1630,7 +2317,7 @@ class BackupManager:
         total_bytes = 0
         checksums: dict[str, str] = {}
 
-        os.chmod(target_dir, self._dir_mode)
+        os.chmod(target_dir, effective_dir_mode)
         for root, dirs, files in os.walk(target_dir, followlinks=False):
             root_path = Path(root)
             for d in dirs:
@@ -1642,7 +2329,7 @@ class BackupManager:
                         code=AgentErrorCode.SECURITY_VIOLATION,
                         phase="restore",
                     )
-                os.chmod(dp, self._dir_mode)
+                os.chmod(dp, effective_dir_mode)
             for f in files:
                 fp = root_path / f
                 fst = os.lstat(fp)
@@ -1659,7 +2346,7 @@ class BackupManager:
                         code=AgentErrorCode.SECURITY_VIOLATION,
                         phase="restore",
                     )
-                os.chmod(fp, self._file_mode)
+                os.chmod(fp, effective_file_mode)
                 rel = fp.relative_to(target_dir).as_posix()
                 total_files += 1
                 total_bytes += int(fst.st_size)
@@ -1689,6 +2376,7 @@ class BackupManager:
         mode: str,
         app_id: str | None = None,
         target_volumes: Sequence[str] = (),
+        repo_backend: str = "local",
     ) -> dict[str, Any]:
         """Restore a Layer 1/2 snapshot in drill, stage, or live mode with strict safety checks."""
         if not _SAFE_SEGMENT_RE.fullmatch(restore_job_id):
@@ -1710,16 +2398,66 @@ class BackupManager:
                 phase="validation",
             )
 
-        env = self._restic_env()
-        self._backend.validate_target_exists()
+        backend, _pw = self._select_backend(repo_backend)
+        transient_creds: dict[str, str] = {}
+        try:
+            env, transient_creds = self._build_repo_env(repo_backend)
+            backend.validate_target_exists()
+            return self._restore_backup_with_env(
+                env=env,
+                transient_creds=transient_creds,
+                repo_backend=repo_backend,
+                restore_job_id=restore_job_id,
+                snapshot_id=snapshot_id,
+                target_layer=target_layer,
+                mode=mode,
+                app_id=app_id,
+                target_volumes=target_volumes,
+            )
+        finally:
+            transient_creds.clear()
+
+    def _restore_backup_with_env(
+        self,
+        *,
+        env: dict[str, str],
+        transient_creds: dict[str, str],
+        repo_backend: str,
+        restore_job_id: str,
+        snapshot_id: str,
+        target_layer: str,
+        mode: str,
+        app_id: str | None = None,
+        target_volumes: Sequence[str] = (),
+    ) -> dict[str, Any]:
 
         if target_layer == "layer1":
             _check_no_symlink_components(self._restore_drill_dir)
-            os.makedirs(self._restore_drill_dir, mode=self._dir_mode, exist_ok=True)
-            os.chmod(self._restore_drill_dir, self._dir_mode)
+            if not os.path.lexists(self._restore_drill_dir):
+                drill_root_mode = 0o2770 if self._env == "production" else self._dir_mode
+                os.makedirs(self._restore_drill_dir, mode=drill_root_mode, exist_ok=True)
+                os.chmod(self._restore_drill_dir, drill_root_mode)
+            else:
+                existing_root_mode = stat.S_IMODE(os.lstat(self._restore_drill_dir).st_mode)
+                if self._env == "production":
+                    desired_root_mode = (
+                        0o2770 if (existing_root_mode & stat.S_ISGID) else 0o770
+                    )
+                else:
+                    desired_root_mode = self._dir_mode
+                if existing_root_mode != desired_root_mode:
+                    os.chmod(self._restore_drill_dir, desired_root_mode)
+
+            # In production, drill subtrees must remain group-writable by hub-ipc so
+            # hub-api can remove them in finally:; stage-* stays 0750/0640.
+            if self._env == "production" and mode == "drill":
+                target_dir_mode, target_file_mode = 0o770, 0o660
+            else:
+                target_dir_mode, target_file_mode = self._dir_mode, self._file_mode
+
             rel_name = restore_job_id if mode == "drill" else f"stage-{restore_job_id}"
             target_dir = self._restore_drill_dir / rel_name
-            os.makedirs(target_dir, mode=self._dir_mode, exist_ok=False)
+            os.makedirs(target_dir, mode=target_dir_mode, exist_ok=False)
             try:
                 proc = self._runner(
                     [self._restic_binary, "restore", snapshot_id, "--target", str(target_dir)],
@@ -1733,12 +2471,23 @@ class BackupManager:
                     phase="restore",
                 ) from exc
             if getattr(proc, "returncode", 1) != 0:
+                detail = self._scrub_with_creds(
+                    getattr(proc, "stderr", b"") or getattr(proc, "stdout", b""),
+                    transient_creds,
+                    max_bytes=4096,
+                )
                 raise BackupError(
-                    "Layer 1 restic restore command failed.",
+                    f"Layer 1 restic restore command failed: {detail}"
+                    if (repo_backend == "s3" and detail)
+                    else "Layer 1 restic restore command failed.",
                     code=AgentErrorCode.INTERNAL_ERROR,
                     phase="restore",
                 )
-            db_ok, mf_ok, enc_count, n_files, n_bytes, checksums = self._apply_safe_restore_modes(target_dir)
+            db_ok, mf_ok, enc_count, n_files, n_bytes, checksums = self._apply_safe_restore_modes(
+                target_dir,
+                dir_mode=target_dir_mode,
+                file_mode=target_file_mode,
+            )
             return {
                 "mode": mode,
                 "target_layer": "layer1",
@@ -1818,8 +2567,11 @@ class BackupManager:
                     ) from exc
                 err_thread.join(timeout=5.0)
                 if dump_rc != 0:
+                    detail = self._scrub_with_creds(bytes(err_buf), transient_creds, max_bytes=4096)
                     raise BackupError(
-                        "Layer 2 restic dump command failed.",
+                        f"Layer 2 restic dump command failed: {detail}"
+                        if (repo_backend == "s3" and detail)
+                        else "Layer 2 restic dump command failed.",
                         code=AgentErrorCode.INTERNAL_ERROR,
                         phase="restore",
                     )
@@ -1833,8 +2585,15 @@ class BackupManager:
                         phase="restore",
                     ) from exc
                 if getattr(dump_proc_res, "returncode", 1) != 0:
+                    detail = self._scrub_with_creds(
+                        getattr(dump_proc_res, "stderr", b""),
+                        transient_creds,
+                        max_bytes=4096,
+                    )
                     raise BackupError(
-                        "Layer 2 restic dump command failed.",
+                        f"Layer 2 restic dump command failed: {detail}"
+                        if (repo_backend == "s3" and detail)
+                        else "Layer 2 restic dump command failed.",
                         code=AgentErrorCode.INTERNAL_ERROR,
                         phase="restore",
                     )
@@ -1994,8 +2753,11 @@ class BackupManager:
                     w_ext = extract_helper.wait(timeout=min(self._cmd_timeout_s, 300))
                     ext_rc = w_ext.get("StatusCode", 1) if isinstance(w_ext, dict) else 1
                     if dump2_rc != 0:
+                        detail2 = self._scrub_with_creds(bytes(err_buf2), transient_creds, max_bytes=4096)
                         raise BackupError(
-                            "Layer 2 restic dump command failed during live restore.",
+                            f"Layer 2 restic dump command failed during live restore: {detail2}"
+                            if (repo_backend == "s3" and detail2)
+                            else "Layer 2 restic dump command failed during live restore.",
                             code=AgentErrorCode.INTERNAL_ERROR,
                             phase="restore",
                         )

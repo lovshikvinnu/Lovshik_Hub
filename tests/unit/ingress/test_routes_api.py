@@ -257,3 +257,62 @@ def test_routes_auth_lazy_init_enable_disable_collision_sync_and_unregister(rout
         assert a is not None and a.routing_enabled is False and a.unregistered_at is not None
         actions = {ev.action for ev in db.scalars(select(AuditEvent)).all()}
         assert {"route.updated", "route.sync", "app.unregister"} <= actions
+
+
+def test_production_non_localhost_suffix_emits_acme_tls_mode(tmp_path: Path) -> None:
+    reset_session_factory()
+    db_file = tmp_path / "prod_routes.db"
+    cfg = Config(str(ALEMBIC_INI_PATH))
+    cfg.attributes["database_url"] = f"sqlite:///{db_file}"
+    command.upgrade(cfg, "head")
+    engine = create_db_engine(f"sqlite:///{db_file}")
+    ensure_wal_mode(engine)
+    sf = create_session_factory(engine)
+    with sf() as db:
+        bootstrap_admin(db, username="admin", password="AdminPassword!2026")
+        db.commit()
+    projects_root = tmp_path / "projects"
+    projects_root.mkdir()
+    settings = Settings.from_env(
+        {
+            "HUB_ENV": "production",
+            "HUB_DATABASE_URL": f"sqlite:///{db_file}",
+            "HUB_PROJECTS_ROOT": str(projects_root),
+            "HUB_COOKIE_SECURE": "true",
+            "HUB_INGRESS_DOMAIN_SUFFIX": "apps.example.invalid",
+        }
+    )
+
+    captured_tls_modes: list[str] = []
+
+    class _ProdRouteAgent(_FakeRouteAgent):
+        def sync_caddy_route(self, params: object, **_kwargs: object) -> dict[str, object]:
+            captured_tls_modes.append(str(getattr(params, "tls_mode")))
+            return super().sync_caddy_route(params, **_kwargs)
+
+    app = create_app(settings, session_factory=sf)
+    app.state.agent_client = _ProdRouteAgent()
+
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            login = client.post(
+                "/api/v1/auth/login",
+                json={"username": "admin", "password": "AdminPassword!2026"},
+            )
+            assert login.status_code == 200
+            hdrs = {"X-CSRF-Token": login.json()["csrf_token"]}
+            assert client.post(
+                "/api/v1/apps",
+                headers=hdrs,
+                json={"manifest_yaml": _manifest("akira", subdomain="akira"), "compose_yaml": SIMPLE_COMPOSE},
+            ).status_code == 201
+            _seed_running_healthy(sf, "akira")
+
+            resp = client.put("/api/v1/apps/akira/route", headers=hdrs, json={"enabled": True})
+            assert resp.status_code == 200
+            assert resp.json()["hostname"] == "akira.apps.example.invalid"
+            assert resp.json()["tls_mode"] == "acme"
+            assert captured_tls_modes == ["acme"]
+    finally:
+        engine.dispose()
+        reset_session_factory()
