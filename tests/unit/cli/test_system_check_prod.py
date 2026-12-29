@@ -461,3 +461,104 @@ def test_check_prod_invalid_settings_and_skip_flags(tmp_path: Path) -> None:
         assert by_id_skip["agent.s3_offsite"] == "SKIP"
     finally:
         _close_sockets(fx)
+
+
+def test_check_prod_m7_t4_polish_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fx = _make_prod_fixture(tmp_path)
+    try:
+        # 1. cli_main(["system", "check-prod", "--json"]) with invalid env exits 1 cleanly (no traceback/leak).
+        monkeypatch.setenv("HUB_ENV", "production")
+        monkeypatch.setenv("HUB_S3_ENDPOINT_URL", f"https://u:{SECRET_S3_SK}@s3.example.invalid")
+        cli_out = io.StringIO()
+        rc_cli = cli_main(
+            ["system", "check-prod", "--json", "--skip-agent", "--env-dir", str(fx["env_dir"]), "--api-socket-path", str(fx["api_sock_path"])],
+            stdout=cli_out,
+            stderr=io.StringIO(),
+        )
+        assert rc_cli == 1
+        _assert_no_secrets(cli_out.getvalue())
+        cli_checks = {c["id"]: c["status"] for c in json.loads(cli_out.getvalue())["checks"]}
+        assert cli_checks["settings.load"] == "FAIL"
+
+        # 2. skip_s3 skips custody.s3_restic_password_file as well.
+        fx["environ"]["HUB_S3_RESTIC_PASSWORD_FILE"] = str(tmp_path / "missing_s3_pw")
+        out_pw_skip = io.StringIO()
+        rc_pw = run_system_check_prod(
+            json_output=True,
+            environ=fx["environ"],
+            repo_root=fx["repo_dir"],
+            env_dir=fx["env_dir"],
+            api_socket_path=fx["api_sock_path"],
+            agent_client=fx["agent"],
+            skip_s3=True,
+            user_groups_fn=fx["user_groups"],
+            proc_net_tcp=fx["proc_tcp"],
+            proc_net_tcp6=fx["proc_tcp6"],
+            euid=0,
+            firewall_runner=fx["fw_runner"],
+            stdout=out_pw_skip,
+        )
+        assert rc_pw == 0, out_pw_skip.getvalue()
+        pw_checks = {c["id"]: c["status"] for c in json.loads(out_pw_skip.getvalue())["checks"]}
+        assert "custody.s3_restic_password_file" not in pw_checks
+
+        # 3. Non-loopback IP on port 8000 (kind == "other") emits WARN (not PASS).
+        fx["environ"].pop("HUB_S3_RESTIC_PASSWORD_FILE", None)
+        fx["proc_tcp"].write_text(
+            "  sl  local_address rem_address   st\n"
+            "   0: 0A004064:1F40 00000000:0000 0A\n",  # 100.64.0.10:8000
+            encoding="utf-8",
+        )
+        out_other = io.StringIO()
+        rc_other = run_system_check_prod(
+            json_output=True,
+            environ=fx["environ"],
+            repo_root=fx["repo_dir"],
+            env_dir=fx["env_dir"],
+            api_socket_path=fx["api_sock_path"],
+            agent_client=fx["agent"],
+            user_groups_fn=fx["user_groups"],
+            proc_net_tcp=fx["proc_tcp"],
+            proc_net_tcp6=fx["proc_tcp6"],
+            euid=0,
+            firewall_runner=fx["fw_runner"],
+            stdout=out_other,
+        )
+        assert rc_other == 0
+        other_checks = {c["id"]: c for c in json.loads(out_other.getvalue())["checks"]}
+        assert other_checks["network.internal_tcp_ports"]["status"] == "WARN"
+        assert "non-loopback=[8000]" in other_checks["network.internal_tcp_ports"]["message"]
+
+        # 4. Unreadable DB raising sqlite3.OperationalError -> SKIP (not FAIL).
+        orig_connect = sqlite3.connect
+        orig_access = os.access
+
+        def _fake_connect(database: str, *args: Any, **kwargs: Any):
+            if "mode=ro" in str(database):
+                raise sqlite3.OperationalError("unable to open database file")
+            return orig_connect(database, *args, **kwargs)
+
+        monkeypatch.setattr("hub.cli.system.sqlite3.connect", _fake_connect)
+        monkeypatch.setattr(
+            "hub.cli.system.os.access",
+            lambda p, m: False if Path(p) == fx["db_file"] and m == os.R_OK else orig_access(p, m),
+        )
+        out_ro = io.StringIO()
+        run_system_check_prod(
+            json_output=True,
+            environ=fx["environ"],
+            repo_root=fx["repo_dir"],
+            env_dir=fx["env_dir"],
+            api_socket_path=fx["api_sock_path"],
+            agent_client=fx["agent"],
+            user_groups_fn=fx["user_groups"],
+            proc_net_tcp=fx["proc_tcp"],
+            proc_net_tcp6=fx["proc_tcp6"],
+            euid=0,
+            firewall_runner=fx["fw_runner"],
+            stdout=out_ro,
+        )
+        ro_checks = {c["id"]: c["status"] for c in json.loads(out_ro.getvalue())["checks"]}
+        assert ro_checks["database.open"] == "SKIP"
+    finally:
+        _close_sockets(fx)

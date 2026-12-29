@@ -1195,10 +1195,18 @@ class BackupManager:
             return []
         try:
             parsed = json.loads(text)
-        except ValueError:
-            return []
+        except ValueError as exc:
+            raise BackupError(
+                "Restic snapshots query returned invalid JSON.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase=phase,
+            ) from exc
         if not isinstance(parsed, list):
-            return []
+            raise BackupError(
+                "Restic snapshots query returned invalid JSON.",
+                code=AgentErrorCode.INTERNAL_ERROR,
+                phase=phase,
+            )
         return [item for item in parsed if isinstance(item, dict)]
 
     def _validate_tags(self, tags: Sequence[str]) -> list[str]:

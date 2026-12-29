@@ -1963,16 +1963,23 @@ class BackupCoordinator:
             return 0
 
         actor_id = str(actor_user.id)
-        self._executor.submit(
-            self._execute_offsite_sync,
-            source_snapshot_ids=candidate_snaps,
-            reason=reason,
-            actor_type=AuditActorType.ADMIN,
-            actor_id=actor_id,
-            created_by_user_id=actor_id,
-            request_id=request_id,
-            source_ip=source_ip,
-        )
+        with self._state_lock:
+            self._offsite_sync_running = True
+        try:
+            self._executor.submit(
+                self._execute_offsite_sync,
+                source_snapshot_ids=candidate_snaps,
+                reason=reason,
+                actor_type=AuditActorType.ADMIN,
+                actor_id=actor_id,
+                created_by_user_id=actor_id,
+                request_id=request_id,
+                source_ip=source_ip,
+            )
+        except Exception:
+            with self._state_lock:
+                self._offsite_sync_running = False
+            raise
         return len(candidate_snaps)
 
     def _execute_check(

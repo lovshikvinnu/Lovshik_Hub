@@ -284,7 +284,7 @@ def _check_proc_net_listeners(
             if decoded is None:
                 continue
             kind, port = decoded
-            if port in _MONITORED_TCP_PORTS and kind in ("wildcard", "loopback"):
+            if port in _MONITORED_TCP_PORTS and kind in ("wildcard", "loopback", "other"):
                 found.append((kind, port))
 
     if not readable_any:
@@ -299,6 +299,7 @@ def _check_proc_net_listeners(
 
     wildcard_ports = sorted({p for k, p in found if k == "wildcard"})
     loopback_ports = sorted({p for k, p in found if k == "loopback"})
+    other_ports = sorted({p for k, p in found if k == "other"})
     if wildcard_ports:
         _add_check(
             checks,
@@ -307,13 +308,18 @@ def _check_proc_net_listeners(
             "FAIL",
             f"Internal port(s) exposed on wildcard interface: {wildcard_ports}.",
         )
-    elif loopback_ports:
+    elif loopback_ports or other_ports:
+        details: list[str] = []
+        if loopback_ports:
+            details.append(f"loopback={loopback_ports}")
+        if other_ports:
+            details.append(f"non-loopback={other_ports}")
         _add_check(
             checks,
             "network.internal_tcp_ports",
             "network",
             "WARN",
-            f"Internal port(s) listening on loopback TCP: {loopback_ports}.",
+            f"Internal TCP listener(s) detected on restricted port(s): {', '.join(details)}.",
         )
     else:
         _add_check(
@@ -460,6 +466,11 @@ def _check_database(
             )
     except PermissionError:
         _add_check(checks, "database.open", "database", "SKIP", "Permission denied opening SQLite database read-only; run as root or hub-api.")
+    except sqlite3.OperationalError:
+        if not os.access(db_path, os.R_OK):
+            _add_check(checks, "database.open", "database", "SKIP", "Permission denied opening SQLite database read-only; run as root or hub-api.")
+        else:
+            _add_check(checks, "database.open", "database", "FAIL", "Failed to read SQLite database in read-only mode.")
     except sqlite3.Error:
         _add_check(checks, "database.open", "database", "FAIL", "Failed to read SQLite database in read-only mode.")
     finally:
@@ -724,7 +735,7 @@ def collect_prod_checks(
             custody_targets.append(
                 ("custody.s3_credentials_file", active_settings.s3_credentials_file, False, "FAIL")
             )
-        if active_settings.s3_restic_password_file is not None:
+        if active_settings.s3_restic_password_file is not None and not skip_s3:
             custody_targets.append(
                 ("custody.s3_restic_password_file", active_settings.s3_restic_password_file, False, "FAIL")
             )

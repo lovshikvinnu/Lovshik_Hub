@@ -1096,3 +1096,19 @@ def test_s3_offsite_init_copy_check_prune_restore_and_secret_redaction(tmp_path:
         joined = " ".join(argv)
         for secret in (ak, sk, tok):
             assert secret not in joined
+
+
+def test_list_repo_snapshots_rejects_malformed_and_non_list_json(tmp_path: Path) -> None:
+    def _make(stdout_bytes: bytes) -> BackupManager:
+        def _runner(_argv: list[str], *, env: dict[str, str], timeout_s: int, stdin_bytes: bytes | None = None):
+            del env, timeout_s, stdin_bytes
+            return SimpleNamespace(returncode=0, stdout=stdout_bytes, stderr=b"")
+
+        mgr, _, _, _, _ = _make_manager(tmp_path, runner=_runner)
+        return mgr
+
+    assert _make(b"   \n")._list_repo_snapshots(env={}, transient_creds={}) == []
+    for bad in (b"{not json", b'{"id": "abc"}'):
+        with pytest.raises(BackupError, match="invalid JSON") as exc_info:
+            _make(bad)._list_repo_snapshots(env={}, transient_creds={})
+        assert exc_info.value.code is AgentErrorCode.INTERNAL_ERROR

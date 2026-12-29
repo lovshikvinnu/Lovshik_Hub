@@ -3,7 +3,7 @@
 This runbook covers installing native `restic`, managing `0600` password custody, offline key escrow, routine backup/check/drill operations, Layer 2 live volume restores, and offline Layer 1 control-plane disaster recovery.
 
 > [!NOTE]
-> Milestone M5 supports **local filesystem Restic repositories only**. Offsite S3-compatible object storage backends are deferred to Milestone M7.
+> Milestone M5 introduced **local filesystem Restic repositories**. Milestone M7 adds optional **S3-compatible offsite replication** via `restic copy` (see Section 11).
 
 ---
 
@@ -150,3 +150,60 @@ Live Layer 1 restores are **forbidden online**. Follow this procedure:
 4. Verify repository status via `restic snapshots` (using `RESTIC_REPOSITORY` + `RESTIC_PASSWORD_FILE`).
 5. Restore latest Layer 1 snapshot directly into a `stage-*` folder under `HUB_BACKUP_RESTORE_DRILL_DIR` and run `python -m hub.cli backup restore-control-plane --stage-id stage-<id> --confirm hub-control-plane --i-stopped-hub-api`.
 6. Start `hub-agent` and `hub-api`, verify `hub-caddy`, redeploy apps from Git/OCI sources, and perform Layer 2 live restores for each stateful application's volumes.
+
+---
+
+## 11. S3-Compatible Offsite Replication (`M7` / `BKP-02`)
+
+Lovshik Hub supports **dual-target backups**: fast local filesystem primary repository (`local`) plus optional S3-compatible offsite replication (`s3`) using `restic copy` with `--copy-chunker-params` on initialization so deduplication works across repositories.
+
+### `0600` S3 Credentials File Custody
+
+Store S3 credentials in a dedicated `0600` regular file owned by `hub-agent`, strictly outside Git, `config/`, `data/`, `projects_root`, `agent_runtime_dir`, `sops_secrets_dir`, `restic-repo`, `staging`, and `restore-drills` (production path: `/etc/lovshik-hub/s3/credentials.env`).
+
+Strict `KEY=VALUE` format (no `export`, no shell `$` interpolation, max `4096` bytes, no symlinks):
+
+```text
+AWS_ACCESS_KEY_ID=<your-access-key-id>
+AWS_SECRET_ACCESS_KEY=<your-secret-access-key>
+# Optional:
+# AWS_DEFAULT_REGION=us-east-1
+# AWS_SESSION_TOKEN=<temporary-session-token>
+```
+
+Allowed keys are strictly `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, and `AWS_SESSION_TOKEN`. `hub-agent` loads them transiently per subprocess invocation, scrubs exact values (`[REDACTED]`) from stdout/stderr/error excerpts before returning or logging, and clears the dict in `finally:`.
+
+### `HUB_S3_*` Settings
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `HUB_S3_OFFSITE_ENABLED` | `false` | Enables S3 offsite repository endpoints and status probes. |
+| `HUB_S3_ENDPOINT_URL` | `null` | **HTTPS required in `production`** (no embedded `user:pass@`, query, or fragment). |
+| `HUB_S3_ALLOW_INSECURE_HTTP` | `false` | Hard-rejected when `HUB_ENV=production`; dev-only opt-in for local MinIO/testing. |
+| `HUB_S3_BUCKET` | `null` | Valid S3 bucket name (`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`, no `..`, not IPv4). |
+| `HUB_S3_PREFIX` | `""` | Optional safe relative prefix (no leading/trailing `/`, no `..`). |
+| `HUB_S3_REGION` | `us-east-1` | Region slug (`auto` supported for Cloudflare R2). |
+| `HUB_S3_CREDENTIALS_FILE` | `null` | Absolute path to `0600` credentials file. |
+| `HUB_S3_RESTIC_PASSWORD_FILE` | `null` | Optional separate `0600` password file for S3 repo (defaults to `HUB_RESTIC_PASSWORD_FILE`). |
+| `HUB_S3_AUTO_COPY` | `false` | Opt-in automatic `restic copy` after succeeded local backups (failures never alter local rows). |
+
+### Offsite Workflow (`/api/v1/backups/offsite/*` & `/backups` UI)
+
+1. **Initialize S3 repo (idempotent):** `POST /api/v1/backups/offsite/init` (`{"confirm_init": true}`) — runs `restic init --from-repo <local> --from-password-file <local_pw> --copy-chunker-params`.
+2. **Replicate succeeded local snapshots:** `POST /api/v1/backups/offsite/sync` (`{}` or `{"snapshot_ids": [...]}`) — copies only `status="succeeded"` `repo_backend="local"` snapshots via `restic copy`. Repeat syncs are idempotent: already-replicated snapshots increment `skipped_count` with zero duplicate rows.
+3. **Verify offsite integrity:** `POST /api/v1/backups/offsite/check` (`{"read_data_subset": "5%" | "all" | "none"}`) — stamps `last_verified_at` on `repo_backend="s3"` rows when `ok`.
+4. **Retention / Prune:** `POST /api/v1/backups/offsite/prune` (`dry_run=true` by default; `confirm_prune=true` required for live prune) — marks only `repo_backend="s3"` rows `pruned`.
+
+### Direct DR Recovery from S3 (Local Repo Lost)
+
+1. On the recovery host, restore `0600` escrowed keys: `age` `keys.txt`, Restic password file (and optional S3 Restic password file), and `0600` S3 credentials file.
+2. Restore the latest Layer 1 snapshot directly from S3 into a `stage-*` directory:
+   ```bash
+   set -a; source /etc/lovshik-hub/s3/credentials.env; set +a
+   restic -r "s3:https://s3.example.invalid/<bucket>/<prefix>" \
+     -p /etc/lovshik-hub/restic/password \
+     restore latest --target /var/lib/lovshik-hub/backups/restore-drills/stage-dr
+   ```
+   (Or run a drill/stage directly via `POST /api/v1/backups/{s3_backup_id}/restore`, which routes automatically using `backup.repo_backend == "s3"`.)
+3. Run `python -m hub.cli backup restore-control-plane --stage-id stage-dr --confirm hub-control-plane --i-stopped-hub-api`.
+4. Start `hub-agent` and `hub-api`, then perform Layer 2 live restores directly from `repo_backend="s3"` backups for each stateful application.
