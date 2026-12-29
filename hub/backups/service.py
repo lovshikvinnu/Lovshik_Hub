@@ -49,6 +49,7 @@ from hub.agent.protocol import (
     RunBackupParams,
     RunPreBackupHookParams,
     StopStackParams,
+    SyncBackupOffsiteParams,
 )
 from hub.api.errors import ErrorCode, HubAPIError
 from hub.api.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, decode_cursor, encode_cursor
@@ -83,6 +84,7 @@ from hub.schemas.backups import (
     BackupScheduleUpdateRequest,
     BackupVolumeView,
     DeclaredPreBackupHookView,
+    OffsiteRepoStatusResponse,
     RestoreRequest,
 )
 from hub.schemas.observability import BackupStatusSummaryResponse
@@ -753,6 +755,26 @@ class BackupCoordinator:
         self._last_prune_kept_count: int | None = None
         self._last_prune_removed_count: int | None = None
         self._last_prune_summary: str | None = None
+        # M7 S3 offsite cached state (never holds credentials or filesystem paths).
+        self._offsite_sync_running = False
+        self._offsite_check_running = False
+        self._offsite_prune_running = False
+        self._last_offsite_sync_at: datetime | None = None
+        self._last_offsite_sync_ok: bool | None = None
+        self._last_offsite_copied_count: int | None = None
+        self._last_offsite_skipped_count: int | None = None
+        self._last_offsite_sync_summary: str | None = None
+        self._last_offsite_check_at: datetime | None = None
+        self._last_offsite_check_ok: bool | None = None
+        self._last_offsite_check_subset: str | None = None
+        self._last_offsite_check_errors_found: bool | None = None
+        self._last_offsite_check_summary: str | None = None
+        self._last_offsite_prune_at: datetime | None = None
+        self._last_offsite_prune_dry_run: bool | None = None
+        self._last_offsite_prune_ok: bool | None = None
+        self._last_offsite_prune_kept_count: int | None = None
+        self._last_offsite_prune_removed_count: int | None = None
+        self._last_offsite_prune_summary: str | None = None
 
     def shutdown(self, *, wait: bool = True) -> None:
         self._executor.shutdown(wait=wait, cancel_futures=False)
@@ -762,6 +784,68 @@ class BackupCoordinator:
         if client is None:
             return AgentClient.from_settings(self._settings)
         return client
+
+    def _build_offsite_fields(self, probe_offsite: dict[str, Any] | None) -> tuple[OffsiteRepoStatusResponse, dict[str, Any]]:
+        po = probe_offsite if isinstance(probe_offsite, dict) else {}
+        enabled = bool(self._settings.s3_offsite_enabled or po.get("enabled", False))
+        custody_ok = bool(po.get("credentials_custody_ok", False))
+        custody_err = po.get("credentials_custody_error")
+        repo_init = bool(po.get("repo_initialized", False))
+        endpoint_host = po.get("endpoint_host")
+        with self._state_lock:
+            offsite_resp = OffsiteRepoStatusResponse(
+                enabled=enabled,
+                auto_copy=bool(self._settings.s3_auto_copy),
+                credentials_custody_ok=custody_ok,
+                credentials_custody_error=str(custody_err) if custody_err else None,
+                repo_initialized=repo_init,
+                endpoint_host=str(endpoint_host) if endpoint_host else None,
+                sync_running=self._offsite_sync_running,
+                check_running=self._offsite_check_running,
+                prune_running=self._offsite_prune_running,
+                last_sync_at=self._last_offsite_sync_at,
+                last_sync_ok=self._last_offsite_sync_ok,
+                last_copied_count=self._last_offsite_copied_count,
+                last_skipped_count=self._last_offsite_skipped_count,
+                last_sync_summary=self._last_offsite_sync_summary,
+                last_check_at=self._last_offsite_check_at,
+                last_check_ok=self._last_offsite_check_ok,
+                last_check_subset=self._last_offsite_check_subset,
+                last_check_errors_found=self._last_offsite_check_errors_found,
+                last_check_summary=self._last_offsite_check_summary,
+                last_prune_at=self._last_offsite_prune_at,
+                last_prune_dry_run=self._last_offsite_prune_dry_run,
+                last_prune_ok=self._last_offsite_prune_ok,
+                last_prune_kept_count=self._last_offsite_prune_kept_count,
+                last_prune_removed_count=self._last_offsite_prune_removed_count,
+                last_prune_summary=self._last_offsite_prune_summary,
+            )
+            flat = {
+                "offsite": offsite_resp,
+                "offsite_enabled": enabled,
+                "offsite_credentials_custody_ok": custody_ok,
+                "offsite_credentials_custody_error": offsite_resp.credentials_custody_error,
+                "offsite_repo_initialized": repo_init,
+                "offsite_endpoint_host": offsite_resp.endpoint_host,
+                "offsite_sync_running": offsite_resp.sync_running,
+                "last_offsite_sync_at": offsite_resp.last_sync_at,
+                "last_offsite_sync_ok": offsite_resp.last_sync_ok,
+                "last_offsite_copied_count": offsite_resp.last_copied_count,
+                "last_offsite_skipped_count": offsite_resp.last_skipped_count,
+                "last_offsite_sync_summary": offsite_resp.last_sync_summary,
+                "last_offsite_check_at": offsite_resp.last_check_at,
+                "last_offsite_check_ok": offsite_resp.last_check_ok,
+                "last_offsite_check_subset": offsite_resp.last_check_subset,
+                "last_offsite_check_errors_found": offsite_resp.last_check_errors_found,
+                "last_offsite_check_summary": offsite_resp.last_check_summary,
+                "last_offsite_prune_at": offsite_resp.last_prune_at,
+                "last_offsite_prune_dry_run": offsite_resp.last_prune_dry_run,
+                "last_offsite_prune_ok": offsite_resp.last_prune_ok,
+                "last_offsite_prune_kept_count": offsite_resp.last_prune_kept_count,
+                "last_offsite_prune_removed_count": offsite_resp.last_prune_removed_count,
+                "last_offsite_prune_summary": offsite_resp.last_prune_summary,
+            }
+        return offsite_resp, flat
 
     def get_status(
         self,
@@ -792,6 +876,7 @@ class BackupCoordinator:
                 request_id=request_id or f"bkp-st-{uuid.uuid4().hex[:8]}",
                 actor_id=actor_id,
             )
+            _off_resp, off_flat = self._build_offsite_fields(probe.get("offsite"))
             return BackupRepoStatusResponse(
                 agent_reachable=True,
                 backend=str(probe.get("backend", "local")),
@@ -812,8 +897,10 @@ class BackupCoordinator:
                 total_succeeded=summary.total_succeeded,
                 failed_24h=summary.failed_24h,
                 **cache,
+                **off_flat,
             )
         except Exception:
+            _off_resp, off_flat = self._build_offsite_fields(None)
             return BackupRepoStatusResponse(
                 agent_reachable=False,
                 scheduler_enabled=summary.scheduler_enabled,
@@ -825,6 +912,7 @@ class BackupCoordinator:
                 total_succeeded=summary.total_succeeded,
                 failed_24h=summary.failed_24h,
                 **cache,
+                **off_flat,
             )
 
     def init_repo(
@@ -840,7 +928,7 @@ class BackupCoordinator:
             raise HubAPIError(ErrorCode.INVALID_REQUEST, "confirm_init=True is required.")
         try:
             res = self._agent().init_backup_repo(
-                InitBackupRepoParams(confirm_init=True),
+                InitBackupRepoParams(confirm_init=True, repo_backend="local"),
                 request_id=request_id or f"bkp-init-{uuid.uuid4().hex[:8]}",
                 actor_id=actor_user.id,
             )
@@ -864,6 +952,48 @@ class BackupCoordinator:
         db.commit()
         return res
 
+    def init_offsite_repo(
+        self,
+        db: OrmSession,
+        *,
+        confirm_init: bool,
+        actor_user: User | Any,
+        request_id: str | None,
+        source_ip: str | None,
+    ) -> dict[str, Any]:
+        if confirm_init is not True:
+            raise HubAPIError(ErrorCode.INVALID_REQUEST, "confirm_init=True is required.")
+        if not self._settings.s3_offsite_enabled:
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                "S3 offsite backups are not enabled (HUB_S3_OFFSITE_ENABLED=false).",
+            )
+        try:
+            res = self._agent().init_backup_repo(
+                InitBackupRepoParams(confirm_init=True, repo_backend="s3"),
+                request_id=request_id or f"bkp-s3-init-{uuid.uuid4().hex[:8]}",
+                actor_id=actor_user.id,
+            )
+        except AgentClientError as exc:
+            raise map_agent_error_to_hub_api_error(exc) from exc
+        record_event(
+            db,
+            actor_type=AuditActorType.ADMIN,
+            actor_id=actor_user.id,
+            action="backup.offsite.initialized",
+            target_type="backup_repo",
+            target_id="s3",
+            outcome=AuditOutcome.SUCCESS,
+            request_id=request_id,
+            source_ip=source_ip,
+            details={
+                "backend": "s3",
+                "already_initialized": bool(res.get("already_initialized", False)),
+            },
+        )
+        db.commit()
+        return res
+
     # --- Queries ---
 
     def list_backups(
@@ -877,6 +1007,7 @@ class BackupCoordinator:
         status: str | None = None,
         trigger_type: str | None = None,
         group_id: str | None = None,
+        repo_backend: str | None = None,
     ) -> tuple[list[Backup], str | None, bool]:
         if isinstance(limit, bool) or limit < 1 or limit > MAX_PAGE_LIMIT:
             raise HubAPIError(ErrorCode.INVALID_REQUEST, "Invalid page limit.")
@@ -891,6 +1022,10 @@ class BackupCoordinator:
             stmt = stmt.where(Backup.trigger_type == trigger_type)
         if group_id is not None:
             stmt = stmt.where(Backup.group_id == group_id)
+        if repo_backend is not None:
+            if repo_backend not in (BackupRepoBackend.LOCAL.value, BackupRepoBackend.S3.value):
+                raise HubAPIError(ErrorCode.INVALID_REQUEST, "Invalid repo_backend filter.")
+            stmt = stmt.where(Backup.repo_backend == repo_backend)
         if cursor is not None:
             dec = decode_cursor(cursor)
             stmt = stmt.where(
@@ -1473,6 +1608,36 @@ class BackupCoordinator:
                     )
                 all_ok = all_ok and ok
 
+            if self._settings.s3_offsite_enabled and self._settings.s3_auto_copy:
+                batch_ids = [job["backup_id"] for job in jobs]
+                with self._session_factory() as cdb:
+                    succeeded_local_snaps = [
+                        str(snap)
+                        for snap in cdb.scalars(
+                            select(Backup.restic_snapshot_id).where(
+                                Backup.id.in_(batch_ids),
+                                Backup.repo_backend == BackupRepoBackend.LOCAL.value,
+                                Backup.status == BackupStatus.SUCCEEDED.value,
+                                Backup.restic_snapshot_id.is_not(None),
+                            )
+                        ).all()
+                        if snap
+                    ]
+                if succeeded_local_snaps:
+                    try:
+                        self._execute_offsite_sync(
+                            source_snapshot_ids=succeeded_local_snaps,
+                            reason="Auto-copy after succeeded local backup",
+                            actor_type=actor_type,
+                            actor_id=actor_id,
+                            created_by_user_id=created_by_user_id,
+                            request_id=request_id,
+                            source_ip=source_ip,
+                        )
+                    except Exception:
+                        # HQ Binding Condition 3: offsite failure MUST NOT alter local succeeded rows.
+                        logger.warning("Auto-copy offsite sync failed; local backup records remain succeeded.")
+
             if schedule_id is not None:
                 with self._session_factory() as sdb:
                     sched = sdb.get(BackupSchedule, schedule_id)
@@ -1575,7 +1740,352 @@ class BackupCoordinator:
                 auto_prune_policy=auto_prune_policy,
             )
 
-    # --- Check & Prune ---
+    # --- Offsite Sync, Check & Prune ---
+
+    def _execute_offsite_sync(
+        self,
+        *,
+        source_snapshot_ids: list[str],
+        reason: str | None,
+        actor_type: AuditActorType,
+        actor_id: str,
+        created_by_user_id: str | None,
+        request_id: str | None,
+        source_ip: str | None,
+    ) -> dict[str, Any]:
+        with self._state_lock:
+            self._offsite_sync_running = True
+        try:
+            res = self._agent().sync_backup_offsite(
+                SyncBackupOffsiteParams(snapshot_ids=source_snapshot_ids),
+                request_id=request_id or f"sync-{uuid.uuid4().hex[:12]}",
+                actor_id=actor_id,
+                timeout_seconds=float(self._settings.backup_cmd_timeout_s),
+            )
+            copied_pairs = list(res.get("copied") or [])
+            agent_skipped = int(res.get("skipped_count") or 0)
+            summary_text = str(res.get("output_excerpt") or "")[:4096]
+            now = _utcnow()
+
+            inserted_count = 0
+            dedup_skipped = 0
+            with self._session_factory() as db:
+                local_candidates = list(
+                    db.scalars(
+                        select(Backup).where(
+                            Backup.repo_backend == BackupRepoBackend.LOCAL.value,
+                            Backup.status == BackupStatus.SUCCEEDED.value,
+                            Backup.restic_snapshot_id.is_not(None),
+                        )
+                    ).all()
+                )
+                for pair in copied_pairs:
+                    if not isinstance(pair, dict):
+                        continue
+                    src_snap = str(pair.get("source_snapshot_id") or "").strip().lower()
+                    tgt_snap = str(pair.get("target_snapshot_id") or "").strip().lower()
+                    if not src_snap or not tgt_snap:
+                        continue
+                    existing = db.scalars(
+                        select(Backup.id).where(Backup.restic_snapshot_id == tgt_snap)
+                    ).first()
+                    if existing is not None:
+                        dedup_skipped += 1
+                        continue
+                    src_row = next(
+                        (
+                            r
+                            for r in local_candidates
+                            if r.restic_snapshot_id
+                            and (
+                                r.restic_snapshot_id.lower() == src_snap
+                                or r.restic_snapshot_id.lower().startswith(src_snap)
+                                or src_snap.startswith(r.restic_snapshot_id.lower())
+                            )
+                        ),
+                        None,
+                    )
+                    if src_row is None:
+                        continue
+                    try:
+                        src_tags = json.loads(src_row.tags_json or "[]")
+                        if not isinstance(src_tags, list):
+                            src_tags = []
+                    except ValueError:
+                        src_tags = []
+                    merged_tags = [str(t) for t in src_tags]
+                    if "offsite-copy" not in merged_tags:
+                        merged_tags.append("offsite-copy")
+                    src_ref_tag = f"source_backup:{src_row.id}"
+                    if src_ref_tag not in merged_tags:
+                        merged_tags.append(src_ref_tag)
+
+                    new_row = Backup(
+                        id=str(uuid.uuid4()),
+                        group_id=src_row.group_id,
+                        layer=src_row.layer,
+                        trigger_type=src_row.trigger_type,
+                        schedule_id=src_row.schedule_id,
+                        app_row_id=src_row.app_row_id,
+                        app_id=src_row.app_id,
+                        restic_snapshot_id=tgt_snap,
+                        repo_backend=BackupRepoBackend.S3.value,
+                        tags_json=json.dumps(merged_tags),
+                        included_targets_json=src_row.included_targets_json,
+                        hook_approval_id=src_row.hook_approval_id,
+                        hook_executed=bool(src_row.hook_executed),
+                        hook_exit_code=src_row.hook_exit_code,
+                        hook_duration_ms=src_row.hook_duration_ms,
+                        status=BackupStatus.SUCCEEDED.value,
+                        size_bytes=src_row.size_bytes,
+                        files_count=src_row.files_count,
+                        duration_ms=int(res.get("duration_ms") or 0),
+                        reason=reason or f"Offsite copy of {src_row.id}",
+                        created_by_user_id=created_by_user_id,
+                        started_at=now,
+                        completed_at=now,
+                    )
+                    try:
+                        with db.begin_nested():
+                            db.add(new_row)
+                            db.flush()
+                        inserted_count += 1
+                    except IntegrityError:
+                        dedup_skipped += 1
+
+                total_skipped = agent_skipped + dedup_skipped
+                record_event(
+                    db,
+                    actor_type=actor_type,
+                    actor_id=actor_id,
+                    action="backup.offsite.sync.succeeded",
+                    target_type="backup_repo",
+                    target_id="s3",
+                    outcome=AuditOutcome.SUCCESS,
+                    request_id=request_id,
+                    source_ip=source_ip,
+                    details={
+                        "copied_count": inserted_count,
+                        "skipped_count": total_skipped,
+                    },
+                )
+                db.commit()
+
+            with self._state_lock:
+                self._last_offsite_sync_at = now
+                self._last_offsite_sync_ok = True
+                self._last_offsite_copied_count = inserted_count
+                self._last_offsite_skipped_count = total_skipped
+                self._last_offsite_sync_summary = summary_text
+            return {"copied_count": inserted_count, "skipped_count": total_skipped}
+        except Exception as exc:
+            err_code = exc.code.value.lower() if isinstance(exc, AgentClientError) else "internal_error"
+            now = _utcnow()
+            with self._state_lock:
+                self._last_offsite_sync_at = now
+                self._last_offsite_sync_ok = False
+                self._last_offsite_copied_count = 0
+                self._last_offsite_skipped_count = 0
+                self._last_offsite_sync_summary = "Offsite sync failed."
+            record_failure_event(
+                session_factory=self._session_factory,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                action="backup.offsite.sync.failed",
+                target_type="backup_repo",
+                target_id="s3",
+                outcome=AuditOutcome.FAILURE,
+                request_id=request_id,
+                source_ip=source_ip,
+                details={"error_code": err_code},
+            )
+            return {"copied_count": 0, "skipped_count": 0}
+        finally:
+            with self._state_lock:
+                self._offsite_sync_running = False
+
+    def dispatch_offsite_sync(
+        self,
+        db: OrmSession,
+        *,
+        snapshot_ids: list[str] | None,
+        reason: str | None,
+        actor_user: User | Any,
+        request_id: str | None,
+        source_ip: str | None,
+    ) -> int:
+        if not self._settings.s3_offsite_enabled:
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                "S3 offsite backups are not enabled (HUB_S3_OFFSITE_ENABLED=false).",
+            )
+
+        if snapshot_ids is not None:
+            requested = list(dict.fromkeys(snapshot_ids))
+            rows = list(
+                db.scalars(
+                    select(Backup).where(Backup.restic_snapshot_id.in_(requested))
+                ).all()
+            )
+            by_snap = {str(r.restic_snapshot_id): r for r in rows if r.restic_snapshot_id}
+            for req_snap in requested:
+                matched = by_snap.get(req_snap)
+                if matched is None:
+                    raise HubAPIError(
+                        ErrorCode.INVALID_REQUEST,
+                        f"Snapshot '{req_snap}' was not found in local backup catalog.",
+                    )
+                if matched.repo_backend != BackupRepoBackend.LOCAL.value:
+                    raise HubAPIError(
+                        ErrorCode.STATE_OR_LOCK_CONFLICT,
+                        f"Snapshot '{req_snap}' is not a local backup.",
+                    )
+                if matched.status != BackupStatus.SUCCEEDED.value:
+                    raise HubAPIError(
+                        ErrorCode.STATE_OR_LOCK_CONFLICT,
+                        f"Only succeeded local backups can be copied offsite ('{req_snap}' is '{matched.status}').",
+                    )
+            candidate_snaps = requested
+        else:
+            candidate_snaps = [
+                str(snap)
+                for snap in db.scalars(
+                    select(Backup.restic_snapshot_id).where(
+                        Backup.repo_backend == BackupRepoBackend.LOCAL.value,
+                        Backup.status == BackupStatus.SUCCEEDED.value,
+                        Backup.restic_snapshot_id.is_not(None),
+                    )
+                ).all()
+                if snap
+            ]
+
+        if not candidate_snaps:
+            return 0
+
+        actor_id = str(actor_user.id)
+        self._executor.submit(
+            self._execute_offsite_sync,
+            source_snapshot_ids=candidate_snaps,
+            reason=reason,
+            actor_type=AuditActorType.ADMIN,
+            actor_id=actor_id,
+            created_by_user_id=actor_id,
+            request_id=request_id,
+            source_ip=source_ip,
+        )
+        return len(candidate_snaps)
+
+    def _execute_check(
+        self,
+        *,
+        read_data_subset: str,
+        repo_backend: str,
+        actor_id: str,
+        request_id: str | None,
+        source_ip: str | None,
+    ) -> None:
+        is_s3 = repo_backend == BackupRepoBackend.S3.value
+        audit_action = "backup.offsite.checked" if is_s3 else "backup.repo.checked"
+        try:
+            res = self._agent().check_backup_repo(
+                CheckBackupRepoParams(
+                    read_data_subset=read_data_subset,  # type: ignore[arg-type]
+                    repo_backend=repo_backend,  # type: ignore[arg-type]
+                ),
+                request_id=request_id or f"chk-{uuid.uuid4().hex[:12]}",
+                actor_id=actor_id,
+            )
+            ok = bool(res.get("ok", False))
+            now = _utcnow()
+            with self._session_factory() as db:
+                if ok:
+                    for row in db.scalars(
+                        select(Backup).where(
+                            Backup.status == BackupStatus.SUCCEEDED.value,
+                            Backup.repo_backend == repo_backend,
+                        )
+                    ).all():
+                        row.last_verified_at = now
+                    record_event(
+                        db,
+                        actor_type=AuditActorType.ADMIN,
+                        actor_id=actor_id,
+                        action=audit_action,
+                        target_type="backup_repo",
+                        target_id=repo_backend,
+                        outcome=AuditOutcome.SUCCESS,
+                        request_id=request_id,
+                        source_ip=source_ip,
+                        details={
+                            "read_data_subset": read_data_subset,
+                            "ok": True,
+                            "errors_found": bool(res.get("errors_found", False)),
+                        },
+                    )
+                    db.commit()
+            if not ok:
+                record_failure_event(
+                    session_factory=self._session_factory,
+                    actor_type=AuditActorType.ADMIN,
+                    actor_id=actor_id,
+                    action=audit_action,
+                    target_type="backup_repo",
+                    target_id=repo_backend,
+                    outcome=AuditOutcome.FAILURE,
+                    request_id=request_id,
+                    source_ip=source_ip,
+                    details={
+                        "read_data_subset": read_data_subset,
+                        "ok": False,
+                        "errors_found": bool(res.get("errors_found", True)),
+                    },
+                )
+            with self._state_lock:
+                if is_s3:
+                    self._last_offsite_check_at = now
+                    self._last_offsite_check_ok = ok
+                    self._last_offsite_check_subset = read_data_subset
+                    self._last_offsite_check_errors_found = bool(res.get("errors_found", not ok))
+                    self._last_offsite_check_summary = str(res.get("summary_excerpt") or "")[:4096]
+                else:
+                    self._last_check_at = now
+                    self._last_check_ok = ok
+                    self._last_check_subset = read_data_subset
+                    self._last_check_errors_found = bool(res.get("errors_found", not ok))
+                    self._last_check_summary = str(res.get("summary_excerpt") or "")[:4096]
+        except Exception:
+            now = _utcnow()
+            with self._state_lock:
+                if is_s3:
+                    self._last_offsite_check_at = now
+                    self._last_offsite_check_ok = False
+                    self._last_offsite_check_subset = read_data_subset
+                    self._last_offsite_check_errors_found = True
+                    self._last_offsite_check_summary = "Offsite repository check failed."
+                else:
+                    self._last_check_at = now
+                    self._last_check_ok = False
+                    self._last_check_subset = read_data_subset
+                    self._last_check_errors_found = True
+                    self._last_check_summary = "Repository check failed."
+            record_failure_event(
+                session_factory=self._session_factory,
+                actor_type=AuditActorType.ADMIN,
+                actor_id=actor_id,
+                action=audit_action,
+                target_type="backup_repo",
+                target_id=repo_backend,
+                outcome=AuditOutcome.FAILURE,
+                request_id=request_id,
+                source_ip=source_ip,
+                details={"read_data_subset": read_data_subset, "ok": False},
+            )
+        finally:
+            with self._state_lock:
+                if is_s3:
+                    self._offsite_check_running = False
+                else:
+                    self._check_running = False
 
     def dispatch_check_repo(
         self,
@@ -1588,87 +2098,39 @@ class BackupCoordinator:
         actor_id = str(actor_user.id)
         with self._state_lock:
             self._check_running = True
+        self._executor.submit(
+            self._execute_check,
+            read_data_subset=read_data_subset,
+            repo_backend=BackupRepoBackend.LOCAL.value,
+            actor_id=actor_id,
+            request_id=request_id,
+            source_ip=source_ip,
+        )
 
-        def _run() -> None:
-            try:
-                res = self._agent().check_backup_repo(
-                    CheckBackupRepoParams(read_data_subset=read_data_subset),  # type: ignore[arg-type]
-                    request_id=request_id or f"chk-{uuid.uuid4().hex[:12]}",
-                    actor_id=actor_id,
-                )
-                ok = bool(res.get("ok", False))
-                now = _utcnow()
-                with self._session_factory() as db:
-                    if ok:
-                        for row in db.scalars(
-                            select(Backup).where(Backup.status == BackupStatus.SUCCEEDED.value)
-                        ).all():
-                            row.last_verified_at = now
-                        record_event(
-                            db,
-                            actor_type=AuditActorType.ADMIN,
-                            actor_id=actor_id,
-                            action="backup.repo.checked",
-                            target_type="backup_repo",
-                            target_id="local",
-                            outcome=AuditOutcome.SUCCESS,
-                            request_id=request_id,
-                            source_ip=source_ip,
-                            details={
-                                "read_data_subset": read_data_subset,
-                                "ok": True,
-                                "errors_found": bool(res.get("errors_found", False)),
-                            },
-                        )
-                        db.commit()
-                if not ok:
-                    record_failure_event(
-                        session_factory=self._session_factory,
-                        actor_type=AuditActorType.ADMIN,
-                        actor_id=actor_id,
-                        action="backup.repo.checked",
-                        target_type="backup_repo",
-                        target_id="local",
-                        outcome=AuditOutcome.FAILURE,
-                        request_id=request_id,
-                        source_ip=source_ip,
-                        details={
-                            "read_data_subset": read_data_subset,
-                            "ok": False,
-                            "errors_found": bool(res.get("errors_found", True)),
-                        },
-                    )
-                with self._state_lock:
-                    self._last_check_at = now
-                    self._last_check_ok = ok
-                    self._last_check_subset = read_data_subset
-                    self._last_check_errors_found = bool(res.get("errors_found", not ok))
-                    self._last_check_summary = str(res.get("summary_excerpt") or "")[:4096]
-            except Exception:
-                now = _utcnow()
-                with self._state_lock:
-                    self._last_check_at = now
-                    self._last_check_ok = False
-                    self._last_check_subset = read_data_subset
-                    self._last_check_errors_found = True
-                    self._last_check_summary = "Repository check failed."
-                record_failure_event(
-                    session_factory=self._session_factory,
-                    actor_type=AuditActorType.ADMIN,
-                    actor_id=actor_id,
-                    action="backup.repo.checked",
-                    target_type="backup_repo",
-                    target_id="local",
-                    outcome=AuditOutcome.FAILURE,
-                    request_id=request_id,
-                    source_ip=source_ip,
-                    details={"read_data_subset": read_data_subset, "ok": False},
-                )
-            finally:
-                with self._state_lock:
-                    self._check_running = False
-
-        self._executor.submit(_run)
+    def dispatch_offsite_check(
+        self,
+        *,
+        read_data_subset: str,
+        actor_user: User | Any,
+        request_id: str | None,
+        source_ip: str | None,
+    ) -> None:
+        if not self._settings.s3_offsite_enabled:
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                "S3 offsite backups are not enabled (HUB_S3_OFFSITE_ENABLED=false).",
+            )
+        actor_id = str(actor_user.id)
+        with self._state_lock:
+            self._offsite_check_running = True
+        self._executor.submit(
+            self._execute_check,
+            read_data_subset=read_data_subset,
+            repo_backend=BackupRepoBackend.S3.value,
+            actor_id=actor_id,
+            request_id=request_id,
+            source_ip=source_ip,
+        )
 
     def _execute_prune(
         self,
@@ -1684,9 +2146,15 @@ class BackupCoordinator:
         actor_id: str,
         request_id: str | None,
         source_ip: str | None,
+        repo_backend: str = "local",
     ) -> None:
+        is_s3 = repo_backend == BackupRepoBackend.S3.value
+        audit_action = "backup.offsite.pruned" if is_s3 else "backup.retention.pruned"
         with self._state_lock:
-            self._prune_running = True
+            if is_s3:
+                self._offsite_prune_running = True
+            else:
+                self._prune_running = True
         try:
             res = self._agent().prune_backups(
                 PruneBackupsParams(
@@ -1697,6 +2165,7 @@ class BackupCoordinator:
                     dry_run=dry_run,
                     confirm_prune=confirm_prune,
                     tags=tags,
+                    repo_backend=repo_backend,  # type: ignore[arg-type]
                 ),
                 request_id=request_id or f"pr-{uuid.uuid4().hex[:12]}",
                 actor_id=actor_id,
@@ -1711,6 +2180,7 @@ class BackupCoordinator:
                     for row in db.scalars(
                         select(Backup).where(
                             Backup.status == BackupStatus.SUCCEEDED.value,
+                            Backup.repo_backend == repo_backend,
                             Backup.restic_snapshot_id.in_(pruned_ids),
                         )
                     ).all():
@@ -1721,9 +2191,9 @@ class BackupCoordinator:
                     db,
                     actor_type=actor_type,
                     actor_id=actor_id,
-                    action="backup.retention.pruned",
+                    action=audit_action,
                     target_type="backup_repo",
-                    target_id="local",
+                    target_id=repo_backend,
                     outcome=AuditOutcome.SUCCESS,
                     request_id=request_id,
                     source_ip=source_ip,
@@ -1735,29 +2205,45 @@ class BackupCoordinator:
                 )
                 db.commit()
             with self._state_lock:
-                self._last_prune_at = now
-                self._last_prune_dry_run = bool(dry_run)
-                self._last_prune_ok = True
-                self._last_prune_kept_count = kept_count
-                self._last_prune_removed_count = removed_count
-                self._last_prune_summary = summary_text
+                if is_s3:
+                    self._last_offsite_prune_at = now
+                    self._last_offsite_prune_dry_run = bool(dry_run)
+                    self._last_offsite_prune_ok = True
+                    self._last_offsite_prune_kept_count = kept_count
+                    self._last_offsite_prune_removed_count = removed_count
+                    self._last_offsite_prune_summary = summary_text
+                else:
+                    self._last_prune_at = now
+                    self._last_prune_dry_run = bool(dry_run)
+                    self._last_prune_ok = True
+                    self._last_prune_kept_count = kept_count
+                    self._last_prune_removed_count = removed_count
+                    self._last_prune_summary = summary_text
         except Exception:
-            logger.exception("Retention prune failed.")
+            logger.exception("Retention prune failed (backend=%s).", repo_backend)
             now = _utcnow()
             with self._state_lock:
-                self._last_prune_at = now
-                self._last_prune_dry_run = bool(dry_run)
-                self._last_prune_ok = False
-                self._last_prune_kept_count = None
-                self._last_prune_removed_count = None
-                self._last_prune_summary = "Retention prune failed."
+                if is_s3:
+                    self._last_offsite_prune_at = now
+                    self._last_offsite_prune_dry_run = bool(dry_run)
+                    self._last_offsite_prune_ok = False
+                    self._last_offsite_prune_kept_count = None
+                    self._last_offsite_prune_removed_count = None
+                    self._last_offsite_prune_summary = "Offsite retention prune failed."
+                else:
+                    self._last_prune_at = now
+                    self._last_prune_dry_run = bool(dry_run)
+                    self._last_prune_ok = False
+                    self._last_prune_kept_count = None
+                    self._last_prune_removed_count = None
+                    self._last_prune_summary = "Retention prune failed."
             record_failure_event(
                 session_factory=self._session_factory,
                 actor_type=actor_type,
                 actor_id=actor_id,
-                action="backup.retention.pruned",
+                action=audit_action,
                 target_type="backup_repo",
-                target_id="local",
+                target_id=repo_backend,
                 outcome=AuditOutcome.FAILURE,
                 request_id=request_id,
                 source_ip=source_ip,
@@ -1765,7 +2251,10 @@ class BackupCoordinator:
             )
         finally:
             with self._state_lock:
-                self._prune_running = False
+                if is_s3:
+                    self._offsite_prune_running = False
+                else:
+                    self._prune_running = False
 
     def dispatch_prune_backups(
         self,
@@ -1781,7 +2270,13 @@ class BackupCoordinator:
         actor_user: User | Any,
         request_id: str | None,
         source_ip: str | None,
+        repo_backend: str = "local",
     ) -> None:
+        if repo_backend == BackupRepoBackend.S3.value and not self._settings.s3_offsite_enabled:
+            raise HubAPIError(
+                ErrorCode.STATE_OR_LOCK_CONFLICT,
+                "S3 offsite backups are not enabled (HUB_S3_OFFSITE_ENABLED=false).",
+            )
         if not dry_run and confirm_prune is not True:
             raise HubAPIError(ErrorCode.INVALID_REQUEST, "confirm_prune=True is required when dry_run=False.")
         if not dry_run:
@@ -1808,6 +2303,7 @@ class BackupCoordinator:
             actor_id=actor_id,
             request_id=request_id,
             source_ip=source_ip,
+            repo_backend=repo_backend,
         )
 
     # --- Restore ---
@@ -1962,6 +2458,7 @@ class BackupCoordinator:
         db.refresh(rst)
 
         snapshot_id = bkp.restic_snapshot_id
+        repo_backend_val = bkp.repo_backend
         target_layer = bkp.layer
         app_slug = bkp.app_id
         mode = payload.mode
@@ -2055,6 +2552,7 @@ class BackupCoordinator:
                         mode=mode,  # type: ignore[arg-type]
                         app_id=app_slug,
                         target_volumes=target_vols,
+                        repo_backend=repo_backend_val,  # type: ignore[arg-type]
                     ),
                     request_id=request_id or f"rst-{rst_id[:8]}",
                     actor_id=actor_id,

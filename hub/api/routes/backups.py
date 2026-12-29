@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
@@ -30,6 +30,10 @@ from hub.schemas.backups import (
     BackupDispatchResponse,
     BackupHookApprovalResponse,
     BackupHookApproveRequest,
+    BackupOffsiteCheckRequest,
+    BackupOffsiteInitRequest,
+    BackupOffsitePruneRequest,
+    BackupOffsiteSyncRequest,
     BackupPruneRequest,
     BackupRepoStatusResponse,
     BackupResponse,
@@ -146,6 +150,107 @@ def prune_backups(
         source_ip=get_client_ip(request),
     )
     return BackupAsyncAcceptedResponse(operation="prune", request_id=req_id)
+
+
+@router.post("/backups/offsite/init", response_model=RepoInitResponse)
+def init_offsite_backup_repo(
+    payload: BackupOffsiteInitRequest,
+    request: Request,
+    response: Response,
+    auth: Annotated[AuthenticatedAdmin, Depends(require_authenticated_admin)],
+    db: Annotated[OrmSession, Depends(get_request_db)],
+) -> RepoInitResponse:
+    """Initialize the S3 offsite Restic repository (``--copy-chunker-params``)."""
+    response.headers.update(_NO_STORE)
+    res = _get_coordinator(request).init_offsite_repo(
+        db,
+        confirm_init=payload.confirm_init,
+        actor_user=auth.user,
+        request_id=get_request_id(request),
+        source_ip=get_client_ip(request),
+    )
+    return RepoInitResponse.model_validate(res)
+
+
+@router.post(
+    "/backups/offsite/sync",
+    response_model=BackupAsyncAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def sync_backups_offsite(
+    payload: BackupOffsiteSyncRequest,
+    request: Request,
+    response: Response,
+    auth: Annotated[AuthenticatedAdmin, Depends(require_authenticated_admin)],
+    db: Annotated[OrmSession, Depends(get_request_db)],
+) -> BackupAsyncAcceptedResponse:
+    """Schedule an asynchronous ``restic copy`` of succeeded local snapshots to S3."""
+    response.headers.update(_NO_STORE)
+    req_id = get_request_id(request)
+    _get_coordinator(request).dispatch_offsite_sync(
+        db,
+        snapshot_ids=payload.snapshot_ids,
+        reason=payload.reason,
+        actor_user=auth.user,
+        request_id=req_id,
+        source_ip=get_client_ip(request),
+    )
+    return BackupAsyncAcceptedResponse(operation="offsite_sync", request_id=req_id)
+
+
+@router.post(
+    "/backups/offsite/check",
+    response_model=BackupAsyncAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def check_offsite_backup_repo(
+    payload: BackupOffsiteCheckRequest,
+    request: Request,
+    response: Response,
+    auth: Annotated[AuthenticatedAdmin, Depends(require_authenticated_admin)],
+) -> BackupAsyncAcceptedResponse:
+    """Schedule an asynchronous ``restic check`` against the S3 offsite repository."""
+    response.headers.update(_NO_STORE)
+    req_id = get_request_id(request)
+    _get_coordinator(request).dispatch_offsite_check(
+        read_data_subset=payload.read_data_subset,
+        actor_user=auth.user,
+        request_id=req_id,
+        source_ip=get_client_ip(request),
+    )
+    return BackupAsyncAcceptedResponse(operation="offsite_check", request_id=req_id)
+
+
+@router.post(
+    "/backups/offsite/prune",
+    response_model=BackupAsyncAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def prune_offsite_backups(
+    payload: BackupOffsitePruneRequest,
+    request: Request,
+    response: Response,
+    auth: Annotated[AuthenticatedAdmin, Depends(require_authenticated_admin)],
+    db: Annotated[OrmSession, Depends(get_request_db)],
+) -> BackupAsyncAcceptedResponse:
+    """Schedule an asynchronous retention ``restic forget``/``prune`` on the S3 repository."""
+    response.headers.update(_NO_STORE)
+    req_id = get_request_id(request)
+    _get_coordinator(request).dispatch_prune_backups(
+        db,
+        keep_last=payload.keep_last,
+        keep_daily=payload.keep_daily,
+        keep_weekly=payload.keep_weekly,
+        keep_monthly=payload.keep_monthly,
+        dry_run=payload.dry_run,
+        confirm_prune=payload.confirm_prune,
+        tags=payload.tags,
+        actor_user=auth.user,
+        request_id=req_id,
+        source_ip=get_client_ip(request),
+        repo_backend="s3",
+    )
+    return BackupAsyncAcceptedResponse(operation="offsite_prune", request_id=req_id)
 
 
 @router.get("/backups/restores", response_model=CursorPage[RestoreJobResponse])
@@ -297,6 +402,7 @@ def list_backups(
     status_filter: str | None = Query(default=None, alias="status"),
     trigger_type: str | None = Query(default=None),
     group_id: str | None = Query(default=None),
+    repo_backend: Literal["local", "s3"] | None = Query(default=None),
 ) -> CursorPage[BackupResponse]:
     """List backup catalog records ordered by ``(created_at, id)``."""
     response.headers.update(_NO_STORE)
@@ -309,6 +415,7 @@ def list_backups(
         status=status_filter,
         trigger_type=trigger_type,
         group_id=group_id,
+        repo_backend=repo_backend,
     )
     return CursorPage[BackupResponse](
         items=[BackupResponse.from_model(r) for r in items],

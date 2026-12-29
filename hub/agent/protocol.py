@@ -248,6 +248,7 @@ class AgentOp(StrEnum):
     PRUNE_BACKUPS = "prune_backups"
     CHECK_BACKUP_REPO = "check_backup_repo"
     RESTORE_BACKUP = "restore_backup"
+    SYNC_BACKUP_OFFSITE = "sync_backup_offsite"
 
 
 class AgentErrorCode(StrEnum):
@@ -535,6 +536,7 @@ class AgentRequest(BaseModel):
                 AgentOp.RESTORE_BACKUP.value,
                 AgentOp.PRUNE_BACKUPS.value,
                 AgentOp.CHECK_BACKUP_REPO.value,
+                AgentOp.SYNC_BACKUP_OFFSITE.value,
             )
             and self.timeout_seconds > 600.0
         ):
@@ -1268,6 +1270,7 @@ class InitBackupRepoParams(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     confirm_init: Literal[True]
+    repo_backend: Literal["local", "s3"] = "local"
 
 
 class RunPreBackupHookParams(BaseModel):
@@ -1401,6 +1404,7 @@ class PruneBackupsParams(BaseModel):
     dry_run: bool = True
     confirm_prune: bool = False
     tags: list[str] = Field(default_factory=list)
+    repo_backend: Literal["local", "s3"] = "local"
 
     @field_validator("keep_last", mode="before")
     @classmethod
@@ -1435,6 +1439,33 @@ class CheckBackupRepoParams(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     read_data_subset: Literal["none", "5%", "10%", "all"] = "none"
+    repo_backend: Literal["local", "s3"] = "local"
+
+
+class SyncBackupOffsiteParams(BaseModel):
+    """Parameters for ``sync_backup_offsite`` (``restic copy`` local -> S3) IPC operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    snapshot_ids: list[str] | None = None
+
+    @field_validator("snapshot_ids")
+    @classmethod
+    def _validate_sync_snapshot_ids(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if len(value) > 100:
+            raise ValueError("At most 100 snapshot_ids may be copied per sync request.")
+        cleaned: list[str] = []
+        for raw_id in value:
+            if (
+                not isinstance(raw_id, str)
+                or raw_id.startswith("-")
+                or not _BACKUP_SNAPSHOT_ID_RE.fullmatch(raw_id)
+            ):
+                raise ValueError("Each snapshot_id must be 8..64 lowercase hex characters.")
+            cleaned.append(raw_id)
+        return cleaned
 
 
 class RestoreBackupParams(BaseModel):
@@ -1448,6 +1479,7 @@ class RestoreBackupParams(BaseModel):
     mode: Literal["drill", "stage", "live"]
     app_id: str | None = None
     target_volumes: list[str] = Field(default_factory=list)
+    repo_backend: Literal["local", "s3"] = "local"
 
     @field_validator("restore_job_id")
     @classmethod

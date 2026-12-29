@@ -31,6 +31,10 @@ vi.mock("../api/endpoints", async () => {
       getBackup: vi.fn(),
       checkRepo: vi.fn(),
       pruneBackups: vi.fn(),
+      initOffsiteRepo: vi.fn(),
+      syncOffsiteBackups: vi.fn(),
+      checkOffsiteRepo: vi.fn(),
+      pruneOffsiteBackups: vi.fn(),
       restoreBackup: vi.fn(),
       listRestores: vi.fn(),
       getRestore: vi.fn(),
@@ -435,5 +439,119 @@ describe("M5 Backups UI", () => {
     renderWithClient(<SystemStatusPage />, "/system");
     await screen.findByText("Backups Summary");
     expect(screen.getByText("Manage backups →")).toBeInTheDocument();
+  });
+
+  it("renders Offsite S3 status card, init confirm modal, sync action, and backend filter", async () => {
+    vi.mocked(backupsApi.getStatus).mockResolvedValue({
+      ...BASE_STATUS,
+      offsite: {
+        enabled: true,
+        auto_copy: false,
+        credentials_custody_ok: true,
+        credentials_custody_error: null,
+        repo_initialized: false,
+        endpoint_host: "s3.example.invalid",
+        sync_running: false,
+        check_running: false,
+        prune_running: false,
+        last_sync_at: null,
+        last_sync_ok: null,
+        last_copied_count: null,
+        last_skipped_count: null,
+        last_sync_summary: null,
+        last_check_at: null,
+        last_check_ok: null,
+        last_check_subset: null,
+        last_check_errors_found: null,
+        last_check_summary: null,
+        last_prune_at: null,
+        last_prune_dry_run: null,
+        last_prune_ok: null,
+        last_prune_kept_count: null,
+        last_prune_removed_count: null,
+        last_prune_summary: null,
+      },
+    });
+    vi.mocked(backupsApi.initOffsiteRepo).mockResolvedValue({
+      backend: "s3",
+      initialized: true,
+      already_initialized: false,
+      restic_version: "0.16.4",
+    });
+    vi.mocked(backupsApi.listBackups).mockResolvedValue({
+      items: [L1_BACKUP, { ...L2_BACKUP, id: "bkp-s3-1", repo_backend: "s3" }],
+      pagination: { limit: 20, next_cursor: null, has_more: false },
+    });
+    vi.mocked(backupsApi.listRestores).mockResolvedValue({
+      items: [],
+      pagination: { limit: 20, next_cursor: null, has_more: false },
+    });
+    vi.mocked(backupsApi.listSchedules).mockResolvedValue({
+      items: [],
+      pagination: { limit: 50, next_cursor: null, has_more: false },
+    });
+
+    const { unmount } = renderWithClient(<BackupsPage />);
+    await screen.findByTestId("offsite-s3-card");
+    expect(screen.getByText("s3.example.invalid")).toBeInTheDocument();
+    expect(screen.getByText("Custody OK (0600)")).toBeInTheDocument();
+    expect(screen.getByText("Uninitialized")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Initialize Offsite S3" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Initialize" }));
+    await waitFor(() =>
+      expect(backupsApi.initOffsiteRepo).toHaveBeenCalledWith({ confirm_init: true }),
+    );
+
+    fireEvent.change(screen.getByLabelText("Filter by backend"), {
+      target: { value: "s3" },
+    });
+    await waitFor(() =>
+      expect(backupsApi.listBackups).toHaveBeenCalledWith(
+        expect.objectContaining({ repo_backend: "s3" }),
+      ),
+    );
+    unmount();
+
+    // Initialized S3 enables Sync Now action.
+    vi.mocked(backupsApi.getStatus).mockResolvedValue({
+      ...BASE_STATUS,
+      offsite: {
+        enabled: true,
+        auto_copy: false,
+        credentials_custody_ok: true,
+        credentials_custody_error: null,
+        repo_initialized: true,
+        endpoint_host: "s3.example.invalid",
+        sync_running: false,
+        check_running: false,
+        prune_running: false,
+        last_sync_at: "2026-12-28T13:00:00Z",
+        last_sync_ok: true,
+        last_copied_count: 2,
+        last_skipped_count: 1,
+        last_sync_summary: "ok",
+        last_check_at: null,
+        last_check_ok: null,
+        last_check_subset: null,
+        last_check_errors_found: null,
+        last_check_summary: null,
+        last_prune_at: null,
+        last_prune_dry_run: null,
+        last_prune_ok: null,
+        last_prune_kept_count: null,
+        last_prune_removed_count: null,
+        last_prune_summary: null,
+      },
+    });
+    vi.mocked(backupsApi.syncOffsiteBackups).mockResolvedValue({
+      accepted: true,
+      operation: "offsite_sync",
+      request_id: "req-sync",
+    });
+    renderWithClient(<BackupsPage />);
+    await screen.findByText(/copied=2 skipped=1/);
+    fireEvent.click(screen.getByRole("button", { name: "Sync Now" }));
+    await waitFor(() => expect(backupsApi.syncOffsiteBackups).toHaveBeenCalledWith({}));
   });
 });

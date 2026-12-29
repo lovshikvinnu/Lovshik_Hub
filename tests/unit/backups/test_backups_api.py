@@ -731,3 +731,230 @@ def test_backups_plane_separation_fresh_interpreter() -> None:
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_offsite_s3_routes_idempotent_sync_auto_copy_and_restore_routing(tmp_path: Path) -> None:
+    reset_session_factory()
+    db_file = tmp_path / "offsite.db"
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.attributes["database_url"] = f"sqlite:///{db_file}"
+    command.upgrade(cfg, "head")
+    engine = create_db_engine(f"sqlite:///{db_file}")
+    ensure_wal_mode(engine)
+    sf = create_session_factory(engine)
+    with sf() as db:
+        bootstrap_admin(db, username="admin", password="AdminPassword!2026")
+        db.commit()
+
+    projects_root = tmp_path / "projects"
+    projects_root.mkdir()
+    custody = tmp_path / "custody"
+    custody.mkdir(mode=0o700)
+    creds = custody / "s3.env"
+    creds.write_text("AWS_ACCESS_KEY_ID=AKIAAPISECRET01\nAWS_SECRET_ACCESS_KEY=SuperSecretAPIKey!99\n", encoding="utf-8")
+    os.chmod(creds, 0o600)
+
+    settings = Settings.from_env(
+        {
+            "HUB_ENV": "production",
+            "HUB_DATABASE_URL": f"sqlite:///{db_file}",
+            "HUB_PROJECTS_ROOT": str(projects_root),
+            "HUB_COOKIE_SECURE": "true",
+            "HUB_RESTIC_REPOSITORY": str(tmp_path / "repo"),
+            "HUB_RESTIC_PASSWORD_FILE": str(custody / "restic_pw"),
+            "HUB_BACKUP_STAGING_DIR": str(tmp_path / "staging"),
+            "HUB_BACKUP_RESTORE_DRILL_DIR": str(tmp_path / "drill"),
+            "HUB_S3_OFFSITE_ENABLED": "true",
+            "HUB_S3_ENDPOINT_URL": "https://s3.example.invalid",
+            "HUB_S3_BUCKET": "lovshik-hub-offsite",
+            "HUB_S3_CREDENTIALS_FILE": str(creds),
+            "HUB_S3_AUTO_COPY": "true",
+        }
+    )
+
+    class _OffsiteFakeAgent(_FakeBackupAgent):
+        def __init__(self, s: Settings) -> None:
+            super().__init__(s)
+            self.sync_calls: list[Any] = []
+            self.restore_backends: list[str] = []
+            self.sync_exc: Exception | None = None
+            self.copied_pairs: list[dict[str, str]] = []
+            self.sync_skipped = 0
+
+        def get_backup_repo_status(self, **_kwargs: Any) -> dict[str, Any]:
+            base = super().get_backup_repo_status(**_kwargs)
+            base["offsite"] = {
+                "enabled": True,
+                "credentials_custody_ok": True,
+                "credentials_custody_error": None,
+                "repo_initialized": True,
+                "endpoint_host": "s3.example.invalid",
+            }
+            return base
+
+        def init_backup_repo(self, params: Any, **_kwargs: Any) -> dict[str, Any]:
+            self.init_calls += 1
+            return {
+                "backend": params.repo_backend,
+                "initialized": True,
+                "already_initialized": False,
+                "restic_version": "0.16.4",
+            }
+
+        def sync_backup_offsite(self, params: Any, **_kwargs: Any) -> dict[str, Any]:
+            self.sync_calls.append(params)
+            if self.sync_exc is not None:
+                raise self.sync_exc
+            return {
+                "copied": list(self.copied_pairs),
+                "copied_count": len(self.copied_pairs),
+                "skipped_count": self.sync_skipped,
+                "duration_ms": 25,
+                "output_excerpt": "sync complete",
+            }
+
+        def restore_backup(self, params: Any, **_kwargs: Any) -> dict[str, Any]:
+            self.restore_backends.append(params.repo_backend)
+            if params.target_layer == "layer1":
+                d = self.settings.backup_restore_drill_dir / params.restore_job_id
+                d.mkdir(parents=True, exist_ok=True)
+                conn = sqlite3.connect(str(d / "hub.db"))
+                conn.execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY);")
+                conn.commit()
+                conn.close()
+                (d / "manifest.json").write_text("{}", encoding="utf-8")
+                return {"mode": params.mode, "target_layer": "layer1", "restored_rel_dir": params.restore_job_id}
+            return {"mode": params.mode, "target_layer": "layer2", "tar_validated": True}
+
+        def check_backup_repo(self, _params: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {"ok": True, "errors_found": False, "summary_excerpt": "ok"}
+
+    agent = _OffsiteFakeAgent(settings)
+    app = create_app(settings, session_factory=sf)
+    app.state.agent_client = agent
+
+    def _wait_idle() -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            st = client.get("/api/v1/backups/status").json()
+            if not st["offsite_sync_running"]:
+                return
+            time.sleep(0.02)
+
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            # Unauthenticated rejected with 401 (static /offsite/* NOT swallowed by /{backup_id}).
+            anon = TestClient(app, base_url="https://testserver")
+            for path in ("/api/v1/backups/offsite/init", "/api/v1/backups/offsite/sync", "/api/v1/backups/offsite/check", "/api/v1/backups/offsite/prune"):
+                assert anon.post(path, json={}).status_code == 401
+
+            login = client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPassword!2026"})
+            assert login.status_code == 200
+            headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+
+            # Missing CSRF -> 403.
+            assert client.post("/api/v1/backups/offsite/init", json={"confirm_init": True}).status_code == 403
+            assert client.post("/api/v1/backups/offsite/sync", json={}).status_code == 403
+
+            # Confirm false -> 400.
+            assert client.post("/api/v1/backups/offsite/init", headers=headers, json={"confirm_init": False}).status_code == 400
+            r_init = client.post("/api/v1/backups/offsite/init", headers=headers, json={"confirm_init": True})
+            assert r_init.status_code == 200 and r_init.json()["backend"] == "s3"
+
+            # Seed succeeded + failed local backups.
+            with sf() as db:
+                ok_row = Backup(
+                    id=str(uuid.uuid4()),
+                    layer=BackupLayer.LAYER1.value,
+                    trigger_type=BackupTriggerType.MANUAL.value,
+                    repo_backend="local",
+                    restic_snapshot_id="aaaabbbb11112222",
+                    status=BackupStatus.SUCCEEDED.value,
+                    size_bytes=1024,
+                    files_count=3,
+                    included_targets_json=json.dumps(["staged/hub.db"]),
+                    tags_json=json.dumps(["layer1"]),
+                )
+                fail_row = Backup(
+                    id=str(uuid.uuid4()),
+                    layer=BackupLayer.LAYER1.value,
+                    trigger_type=BackupTriggerType.MANUAL.value,
+                    repo_backend="local",
+                    restic_snapshot_id="ccccdddd33334444",
+                    status=BackupStatus.FAILED.value,
+                )
+                db.add_all([ok_row, fail_row])
+                db.commit()
+
+            # Reject copying failed snapshot explicitly.
+            assert client.post("/api/v1/backups/offsite/sync", headers=headers, json={"snapshot_ids": ["ccccdddd33334444"]}).status_code == 409
+
+            # Sync copies succeeded local snapshot -> inserts single S3 row.
+            agent.copied_pairs = [{"source_snapshot_id": "aaaabbbb11112222", "target_snapshot_id": "eeeeffff55556666"}]
+            agent.sync_skipped = 0
+            r_sync1 = client.post("/api/v1/backups/offsite/sync", headers=headers, json={})
+            assert r_sync1.status_code == 202
+            _wait_idle()
+            st1 = client.get("/api/v1/backups/status").json()
+            assert st1["offsite"]["repo_initialized"] is True
+            assert st1["last_offsite_sync_ok"] is True
+            assert st1["last_offsite_copied_count"] == 1
+            assert st1["last_offsite_skipped_count"] == 0
+            assert agent.sync_calls[-1].snapshot_ids == ["aaaabbbb11112222"]
+
+            # Repeat sync returns skipped_count with zero IntegrityError and no duplicate S3 row!
+            agent.sync_skipped = 1
+            r_sync2 = client.post("/api/v1/backups/offsite/sync", headers=headers, json={"snapshot_ids": ["aaaabbbb11112222"]})
+            assert r_sync2.status_code == 202
+            _wait_idle()
+            st2 = client.get("/api/v1/backups/status").json()
+            assert st2["last_offsite_copied_count"] == 0
+            assert st2["last_offsite_skipped_count"] == 2  # 1 agent skipped + 1 DB dedup skipped
+
+            s3_list = client.get("/api/v1/backups", params={"repo_backend": "s3"})
+            assert s3_list.status_code == 200
+            assert len(s3_list.json()["items"]) == 1
+            s3_item = s3_list.json()["items"][0]
+            assert s3_item["repo_backend"] == "s3"
+            assert "offsite-copy" in s3_item["tags"]
+
+            # Restore from S3 backup passes repo_backend="s3" to agent.
+            r_rst = client.post(
+                f"/api/v1/backups/{s3_item['id']}/restore",
+                headers=headers,
+                json={"mode": "drill", "reason": "s3 drill test"},
+            )
+            assert r_rst.status_code == 202
+            rst_id = r_rst.json()["id"]
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                rj = client.get(f"/api/v1/backups/restores/{rst_id}").json()
+                if rj["status"] in ("succeeded", "failed"):
+                    break
+                time.sleep(0.02)
+            assert agent.restore_backends == ["s3"]
+
+            # auto_copy failure after local backup leaves local backup status == succeeded!
+            agent.sync_exc = AgentUnavailableError(code=AgentErrorCode.INTERNAL_ERROR, detail="s3 down")
+            r_bkp = client.post("/api/v1/backups", headers=headers, json={"layer": "layer1", "reason": "auto-copy fail test"})
+            assert r_bkp.status_code == 202
+            local_bkp_id = r_bkp.json()["backups"][0]["id"]
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                cur = client.get(f"/api/v1/backups/{local_bkp_id}").json()
+                if cur["status"] in ("succeeded", "failed") and not client.get("/api/v1/backups/status").json()["offsite_sync_running"]:
+                    break
+                time.sleep(0.02)
+            assert client.get(f"/api/v1/backups/{local_bkp_id}").json()["status"] == "succeeded"
+
+            # Zero AWS credentials leaked into DB, audit, or status API response.
+            raw_status = json.dumps(client.get("/api/v1/backups/status").json())
+            assert "AKIAAPISECRET01" not in raw_status
+            assert "SuperSecretAPIKey!99" not in raw_status
+            with sf() as db:
+                all_audit = " ".join(ev.details_json for ev in db.scalars(select(AuditEvent)).all())
+                assert "AKIAAPISECRET01" not in all_audit
+                assert "SuperSecretAPIKey!99" not in all_audit
+    finally:
+        reset_session_factory()
+        engine.dispose()

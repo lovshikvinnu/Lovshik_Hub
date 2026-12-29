@@ -459,6 +459,34 @@ export interface AppMetricsResponse {
 
 // --- M5 Backups & Restore Contracts ---
 
+export interface OffsiteRepoStatusResponse {
+  enabled: boolean;
+  auto_copy: boolean;
+  credentials_custody_ok: boolean;
+  credentials_custody_error: string | null;
+  repo_initialized: boolean;
+  endpoint_host: string | null;
+  sync_running: boolean;
+  check_running: boolean;
+  prune_running: boolean;
+  last_sync_at: string | null;
+  last_sync_ok: boolean | null;
+  last_copied_count: number | null;
+  last_skipped_count: number | null;
+  last_sync_summary: string | null;
+  last_check_at: string | null;
+  last_check_ok: boolean | null;
+  last_check_subset: string | null;
+  last_check_errors_found: boolean | null;
+  last_check_summary: string | null;
+  last_prune_at: string | null;
+  last_prune_dry_run: boolean | null;
+  last_prune_ok: boolean | null;
+  last_prune_kept_count: number | null;
+  last_prune_removed_count: number | null;
+  last_prune_summary: string | null;
+}
+
 export interface BackupRepoStatusResponse {
   agent_reachable: boolean;
   backend: string;
@@ -491,6 +519,54 @@ export interface BackupRepoStatusResponse {
   last_verified_at: string | null;
   total_succeeded: number;
   failed_24h: number;
+  offsite?: OffsiteRepoStatusResponse;
+  offsite_enabled?: boolean;
+  offsite_credentials_custody_ok?: boolean;
+  offsite_credentials_custody_error?: string | null;
+  offsite_repo_initialized?: boolean;
+  offsite_endpoint_host?: string | null;
+  offsite_sync_running?: boolean;
+  last_offsite_sync_at?: string | null;
+  last_offsite_sync_ok?: boolean | null;
+  last_offsite_copied_count?: number | null;
+  last_offsite_skipped_count?: number | null;
+  last_offsite_sync_summary?: string | null;
+  last_offsite_check_at?: string | null;
+  last_offsite_check_ok?: boolean | null;
+  last_offsite_check_subset?: string | null;
+  last_offsite_check_errors_found?: boolean | null;
+  last_offsite_check_summary?: string | null;
+  last_offsite_prune_at?: string | null;
+  last_offsite_prune_dry_run?: boolean | null;
+  last_offsite_prune_ok?: boolean | null;
+  last_offsite_prune_kept_count?: number | null;
+  last_offsite_prune_removed_count?: number | null;
+  last_offsite_prune_summary?: string | null;
+}
+
+export interface BackupOffsiteInitRequest {
+  confirm_init: boolean;
+}
+
+export interface BackupOffsiteSyncRequest {
+  snapshot_ids?: string[] | null;
+  reason?: string | null;
+}
+
+export interface BackupOffsiteCheckRequest {
+  read_data_subset: "none" | "5%" | "10%" | "all";
+  reason?: string | null;
+}
+
+export interface BackupOffsitePruneRequest {
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  dry_run: boolean;
+  confirm_prune: boolean;
+  tags: string[];
+  reason?: string | null;
 }
 
 export interface RepoInitRequest {

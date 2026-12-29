@@ -5,6 +5,7 @@ import {
   Archive,
   CalendarClock,
   CheckCircle2,
+  CloudUpload,
   DatabaseBackup,
   RefreshCw,
   RotateCcw,
@@ -45,6 +46,7 @@ export function BackupsPage() {
   const [appFilter, setAppFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [triggerFilter, setTriggerFilter] = useState("");
+  const [backendFilter, setBackendFilter] = useState("");
 
   // Loaded pages
   const [extraBackups, setExtraBackups] = useState<BackupResponse[]>([]);
@@ -57,6 +59,7 @@ export function BackupsPage() {
 
   // Modals
   const [initModalOpen, setInitModalOpen] = useState(false);
+  const [offsiteInitModalOpen, setOffsiteInitModalOpen] = useState(false);
   const [checkModalOpen, setCheckModalOpen] = useState(false);
   const [checkSubset, setCheckSubset] = useState<"none" | "5%" | "10%" | "all">("none");
   const [checkReason, setCheckReason] = useState("");
@@ -106,19 +109,31 @@ export function BackupsPage() {
     refetchIntervalInBackground: false,
     refetchInterval: (q) => {
       const d = q.state.data;
-      if (d && (d.repo_busy || d.check_running || d.prune_running)) return 3_000;
+      if (
+        d &&
+        (d.repo_busy ||
+          d.check_running ||
+          d.prune_running ||
+          d.offsite_sync_running ||
+          d.offsite?.sync_running ||
+          d.offsite?.check_running ||
+          d.offsite?.prune_running)
+      ) {
+        return 3_000;
+      }
       return 10_000;
     },
   });
 
   const backupsQuery = useQuery({
-    queryKey: ["backups-list", layerFilter, appFilter, statusFilter, triggerFilter],
+    queryKey: ["backups-list", layerFilter, appFilter, statusFilter, triggerFilter, backendFilter],
     queryFn: () =>
       backupsApi.listBackups({
         layer: layerFilter || undefined,
         app_id: appFilter.trim() || undefined,
         status: statusFilter || undefined,
         trigger_type: triggerFilter || undefined,
+        repo_backend: backendFilter || undefined,
         limit: 20,
       }),
     refetchIntervalInBackground: false,
@@ -133,7 +148,7 @@ export function BackupsPage() {
   useEffect(() => {
     setExtraBackups([]);
     setBackupsCursor(null);
-  }, [layerFilter, appFilter, statusFilter, triggerFilter]);
+  }, [layerFilter, appFilter, statusFilter, triggerFilter, backendFilter]);
 
   const restoresQuery = useQuery({
     queryKey: ["backups-restores"],
@@ -166,6 +181,37 @@ export function BackupsPage() {
       setInitModalOpen(false);
       setActionError(null);
       setNotice("Restic repository initialized.");
+      invalidateAll();
+    },
+    onError: (err) => setActionError(err),
+  });
+
+  const offsiteInitMutation = useMutation({
+    mutationFn: () => backupsApi.initOffsiteRepo({ confirm_init: true }),
+    onSuccess: () => {
+      setOffsiteInitModalOpen(false);
+      setActionError(null);
+      setNotice("S3 offsite repository initialized.");
+      invalidateAll();
+    },
+    onError: (err) => setActionError(err),
+  });
+
+  const offsiteSyncMutation = useMutation({
+    mutationFn: () => backupsApi.syncOffsiteBackups({}),
+    onSuccess: () => {
+      setActionError(null);
+      setNotice("Offsite S3 sync scheduled.");
+      invalidateAll();
+    },
+    onError: (err) => setActionError(err),
+  });
+
+  const offsiteCheckMutation = useMutation({
+    mutationFn: () => backupsApi.checkOffsiteRepo({ read_data_subset: "none" }),
+    onSuccess: () => {
+      setActionError(null);
+      setNotice("Offsite S3 integrity check scheduled.");
       invalidateAll();
     },
     onError: (err) => setActionError(err),
@@ -360,6 +406,7 @@ export function BackupsPage() {
         app_id: appFilter.trim() || undefined,
         status: statusFilter || undefined,
         trigger_type: triggerFilter || undefined,
+        repo_backend: backendFilter || undefined,
         cursor,
         limit: 20,
       });
@@ -410,6 +457,41 @@ export function BackupsPage() {
     st!.restic_available &&
     st!.password_custody_ok &&
     !st!.repo_initialized;
+
+  const offsite = st?.offsite;
+  const offsiteEnabled = Boolean(offsite?.enabled ?? st?.offsite_enabled);
+  const offsiteCustodyOk = Boolean(
+    offsite?.credentials_custody_ok ?? st?.offsite_credentials_custody_ok,
+  );
+  const offsiteCustodyError =
+    offsite?.credentials_custody_error ?? st?.offsite_credentials_custody_error ?? null;
+  const offsiteInitialized = Boolean(
+    offsite?.repo_initialized ?? st?.offsite_repo_initialized,
+  );
+  const offsiteEndpointHost =
+    offsite?.endpoint_host ?? st?.offsite_endpoint_host ?? null;
+  const offsiteSyncRunning = Boolean(
+    offsite?.sync_running ?? st?.offsite_sync_running,
+  );
+  const offsiteLastSyncAt = offsite?.last_sync_at ?? st?.last_offsite_sync_at ?? null;
+  const offsiteLastSyncOk = offsite?.last_sync_ok ?? st?.last_offsite_sync_ok ?? null;
+  const offsiteLastCopied = offsite?.last_copied_count ?? st?.last_offsite_copied_count ?? null;
+  const offsiteLastSkipped = offsite?.last_skipped_count ?? st?.last_offsite_skipped_count ?? null;
+  const canInitOffsite =
+    Boolean(st?.agent_reachable) &&
+    Boolean(st?.restic_available) &&
+    Boolean(st?.repo_initialized) &&
+    offsiteEnabled &&
+    offsiteCustodyOk &&
+    !offsiteInitialized;
+  const offsiteActionsDisabled =
+    !st?.agent_reachable ||
+    !st?.restic_available ||
+    !offsiteEnabled ||
+    !offsiteCustodyOk ||
+    !offsiteInitialized ||
+    Boolean(st?.repo_busy) ||
+    offsiteSyncRunning;
 
   const liveConfirmValid =
     restoreMode !== "live" ||
@@ -616,6 +698,101 @@ export function BackupsPage() {
         </div>
       )}
 
+      {/* Offsite S3 Repository Status Card */}
+      {st && (
+        <div
+          data-testid="offsite-s3-card"
+          className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <CloudUpload className="h-4 w-4 text-sky-400" />
+              <span className="text-sm font-semibold text-slate-100">Offsite S3 Replication</span>
+              <StateBadge value="s3" />
+              {!offsiteEnabled ? (
+                <StateBadge value="disabled" />
+              ) : !offsiteCustodyOk ? (
+                <StateBadge value="failed" />
+              ) : offsiteInitialized ? (
+                <StateBadge value="healthy" />
+              ) : (
+                <StateBadge value="pending" />
+              )}
+              {offsiteSyncRunning && <StateBadge value="running" />}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {canInitOffsite && (
+                <button
+                  type="button"
+                  onClick={() => setOffsiteInitModalOpen(true)}
+                  className="rounded-md bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+                >
+                  Initialize Offsite S3
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={offsiteActionsDisabled || offsiteSyncMutation.isPending}
+                onClick={() => offsiteSyncMutation.mutate()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+              >
+                <CloudUpload className="h-3.5 w-3.5" />
+                Sync Now
+              </button>
+              <button
+                type="button"
+                disabled={offsiteActionsDisabled || offsiteCheckMutation.isPending}
+                onClick={() => offsiteCheckMutation.mutate()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Check Offsite
+              </button>
+            </div>
+          </div>
+
+          <div className="grid gap-3 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <div className="text-slate-400">Status</div>
+              <div className="mt-0.5 font-mono text-slate-200">
+                {!offsiteEnabled
+                  ? "Disabled"
+                  : !offsiteCustodyOk
+                    ? `Custody Error: ${offsiteCustodyError ?? "Unavailable"}`
+                    : offsiteInitialized
+                      ? "Initialized"
+                      : "Uninitialized"}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-400">Endpoint Host</div>
+              <div className="mt-0.5 font-mono text-slate-200">{offsiteEndpointHost ?? "—"}</div>
+            </div>
+            <div>
+              <div className="text-slate-400">Credentials Custody</div>
+              <div className="mt-0.5 font-mono">
+                {!offsiteEnabled ? (
+                  <span className="text-slate-500">—</span>
+                ) : offsiteCustodyOk ? (
+                  <span className="text-emerald-300">Custody OK (0600)</span>
+                ) : (
+                  <span className="text-rose-300">Custody Error</span>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-400">Last Offsite Sync</div>
+              <div className="mt-0.5 font-mono text-slate-200">
+                {offsiteLastSyncAt ? new Date(offsiteLastSyncAt).toLocaleString() : "Never"}
+                {offsiteLastSyncOk !== null
+                  ? ` • copied=${offsiteLastCopied ?? 0} skipped=${offsiteLastSkipped ?? 0}`
+                  : ""}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Backups History */}
       <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -663,6 +840,16 @@ export function BackupsPage() {
               <option value="scheduled">scheduled</option>
               <option value="pre_restore_safety">pre_restore_safety</option>
             </select>
+            <select
+              aria-label="Filter by backend"
+              value={backendFilter}
+              onChange={(e) => setBackendFilter(e.target.value)}
+              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+            >
+              <option value="">All backends</option>
+              <option value="local">local</option>
+              <option value="s3">s3</option>
+            </select>
           </div>
         </div>
 
@@ -700,7 +887,10 @@ export function BackupsPage() {
                       {new Date(b.created_at).toLocaleString()}
                     </td>
                     <td className="py-2 pr-3">
-                      <StateBadge value={b.layer} />
+                      <div className="flex flex-wrap items-center gap-1">
+                        <StateBadge value={b.layer} />
+                        <StateBadge value={b.repo_backend} />
+                      </div>
                     </td>
                     <td className="py-2 pr-3 font-mono text-slate-200">{b.app_id ?? "hub"}</td>
                     <td className="py-2 pr-3 text-slate-300">{b.trigger_type}</td>
@@ -1512,6 +1702,36 @@ export function BackupsPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Initialize Offsite S3 Repo Modal */}
+      <Modal
+        open={offsiteInitModalOpen}
+        title="Initialize Offsite S3 Repository"
+        onClose={() => setOffsiteInitModalOpen(false)}
+      >
+        <div className="space-y-4 text-xs text-slate-300">
+          <p>
+            Initialize the configured S3 offsite Restic repository using chunker parameters copied from the local primary repository (<code>--copy-chunker-params</code>)?
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setOffsiteInitModalOpen(false)}
+              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={offsiteInitMutation.isPending}
+              onClick={() => offsiteInitMutation.mutate()}
+              className="rounded bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+            >
+              Confirm Initialize
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

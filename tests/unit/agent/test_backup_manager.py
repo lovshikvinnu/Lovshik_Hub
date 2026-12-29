@@ -924,3 +924,175 @@ def test_layer1_restore_drill_dir_mode_under_restrictive_umask_and_symlink_confi
     with pytest.raises(BackupError) as exc_info:
         mgr_sym.run_backup(backup_id="bkp-s", layer="layer1", staging_subdir="bkp-s")
     assert exc_info.value.code is AgentErrorCode.SECURITY_VIOLATION
+
+
+def test_s3_offsite_init_copy_check_prune_restore_and_secret_redaction(tmp_path: Path) -> None:
+    from hub.agent.backup import S3ResticRepository
+
+    ak = "AKIASECRETKEYTEST01"
+    sk = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYSECRET99"
+    tok = "FwoGZXIvYXdzESESSIONTOKEN9988"
+
+    custody = tmp_path / "custody"
+    custody.mkdir(mode=0o700)
+    pw = custody / "restic_pw"
+    pw.write_text("RepoPass!99", encoding="utf-8")
+    os.chmod(pw, 0o600)
+    creds = custody / "s3.env"
+    creds.write_text(
+        f"AWS_ACCESS_KEY_ID={ak}\n"
+        f"AWS_SECRET_ACCESS_KEY={sk}\n"
+        f"AWS_SESSION_TOKEN={tok}\n"
+        "AWS_DEFAULT_REGION=auto\n",
+        encoding="utf-8",
+    )
+    os.chmod(creds, 0o600)
+
+    local_repo = tmp_path / "repo"
+    local_repo.mkdir(mode=0o700)
+    (local_repo / "config").write_text("cfg", encoding="utf-8")
+
+    s3_repo = S3ResticRepository(
+        endpoint_url="https://s3.example.invalid",
+        bucket="lovshik-offsite",
+        prefix="prod",
+        region="us-east-1",
+        credentials_file=creds,
+        forbidden_key_roots=(tmp_path / "cfg", local_repo),
+    )
+
+    seen_calls: list[tuple[list[str], dict[str, str]]] = []
+    s3_initialized = [False]
+    snap_phase = ["before"]
+    fail_copy = [False]
+
+    src_id_1 = "11111111aaaa000011111111aaaa000011111111aaaa000011111111aaaa0000"
+    src_id_2 = "22222222bbbb000022222222bbbb000022222222bbbb000022222222bbbb0000"
+    tgt_id_1 = "aaaa1111cccc0000aaaa1111cccc0000aaaa1111cccc0000aaaa1111cccc0000"
+    tgt_id_2 = "bbbb2222dddd0000bbbb2222dddd0000bbbb2222dddd0000bbbb2222dddd0000"
+
+    def _runner(argv: list[str], *, env: dict[str, str], timeout_s: int, stdin_bytes: bytes | None = None):
+        del timeout_s, stdin_bytes
+        seen_calls.append((list(argv), dict(env)))
+        if argv[1] == "version":
+            return SimpleNamespace(returncode=0, stdout=b"restic 0.16.4", stderr=b"")
+        if argv[1:3] == ["cat", "config"]:
+            if env.get("RESTIC_REPOSITORY", "").startswith("s3:"):
+                return SimpleNamespace(returncode=0 if s3_initialized[0] else 10, stdout=b"{}", stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+        if argv[1] == "init":
+            assert "--copy-chunker-params" in argv
+            assert "--from-repo" in argv
+            assert env.get("AWS_ACCESS_KEY_ID") == ak
+            assert env.get("AWS_SECRET_ACCESS_KEY") == sk
+            assert env.get("AWS_SESSION_TOKEN") == tok
+            assert env.get("AWS_DEFAULT_REGION") == "auto"
+            s3_initialized[0] = True
+            return SimpleNamespace(returncode=0, stdout=b"created", stderr=b"")
+        if argv[1:3] == ["snapshots", "--json"]:
+            if env.get("RESTIC_REPOSITORY", "").startswith("s3:"):
+                if snap_phase[0] == "before":
+                    data = [{"id": tgt_id_1, "original": src_id_1}]
+                else:
+                    data = [
+                        {"id": tgt_id_1, "original": src_id_1},
+                        {"id": tgt_id_2, "original": src_id_2},
+                    ]
+                return SimpleNamespace(returncode=0, stdout=json.dumps(data).encode("utf-8"), stderr=b"")
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps([{"id": src_id_1}, {"id": src_id_2}]).encode("utf-8"),
+                stderr=b"",
+            )
+        if argv[1] == "copy":
+            if fail_copy[0]:
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout=f"copy error key={ak} secret={sk}".encode("utf-8"),
+                    stderr=f"auth failed token={tok}".encode("utf-8"),
+                )
+            snap_phase[0] = "after"
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f"copied using {ak} / {sk} / {tok}".encode("utf-8"),
+                stderr=b"",
+            )
+        if argv[1] == "check":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f"no errors key={ak} sec={sk} tok={tok}".encode("utf-8"),
+                stderr=b"",
+            )
+        if argv[1] == "forget":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps([{"keep": [{"id": tgt_id_2}], "remove": [{"id": tgt_id_1}]}]).encode("utf-8"),
+                stderr=b"",
+            )
+        if argv[1] == "restore":
+            target = Path(argv[argv.index("--target") + 1])
+            (target / "hub.db").write_bytes(b"db")
+            (target / "manifest.json").write_text("{}", encoding="utf-8")
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        return SimpleNamespace(returncode=1, stdout=b"", stderr=b"unexpected")
+
+    mgr = BackupManager(
+        backend=LocalResticRepository(local_repo),
+        password_file=pw,
+        staging_dir=tmp_path / "staging",
+        restore_drill_dir=tmp_path / "drill",
+        config_dir=tmp_path / "cfg",
+        agent_runtime_dir=tmp_path / "rt",
+        forbidden_key_roots=(tmp_path / "cfg", local_repo),
+        env="production",
+        log_redactor=LineLogRedactor(),
+        subprocess_runner=_runner,
+        which_fn=lambda _b: "/usr/bin/restic",
+        disk_usage_fn=lambda _p: SimpleNamespace(free=10 * 1024 * 1024 * 1024),
+        s3_backend=s3_repo,
+    )
+
+    # Status before S3 init reports offsite metadata without secrets.
+    st_pre = mgr.get_repo_status()
+    assert st_pre["offsite"]["enabled"] is True
+    assert st_pre["offsite"]["credentials_custody_ok"] is True
+    assert st_pre["offsite"]["repo_initialized"] is False
+    assert st_pre["offsite"]["endpoint_host"] == "s3.example.invalid"
+    for secret in (ak, sk, tok):
+        assert secret not in json.dumps(st_pre)
+
+    # Init S3 with --copy-chunker-params.
+    init_res = mgr.init_repo(confirm_init=True, repo_backend="s3")
+    assert init_res["backend"] == "s3" and init_res["initialized"] is True
+
+    # Copy reports src_id_2 copied -> tgt_id_2, src_id_1 skipped via original match, secrets scrubbed!
+    sync_res = mgr.sync_backup_offsite(snapshot_ids=[src_id_1, src_id_2])
+    assert sync_res["copied"] == [{"source_snapshot_id": src_id_2, "target_snapshot_id": tgt_id_2}]
+    assert sync_res["copied_count"] == 1
+    assert sync_res["skipped_count"] == 1
+    for secret in (ak, sk, tok):
+        assert secret not in sync_res["output_excerpt"]
+    assert "[REDACTED]" in sync_res["output_excerpt"]
+
+    # Check, prune, and restore with repo_backend="s3" scrub secrets and target s3:.
+    chk_res = mgr.check_repo(read_data_subset="5%", repo_backend="s3")
+    assert chk_res["ok"] is True
+    for secret in (ak, sk, tok):
+        assert secret not in chk_res["summary_excerpt"]
+    pr_res = mgr.prune_backups(keep_last=1, keep_daily=0, keep_weekly=0, keep_monthly=0, dry_run=True, repo_backend="s3")
+    assert pr_res["kept_count"] == 1 and pr_res["removed_count"] == 1
+    rst_res = mgr.restore_backup(restore_job_id="s3-r1", snapshot_id=tgt_id_2, target_layer="layer1", mode="drill", repo_backend="s3")
+    assert rst_res["hub_db_present"] is True
+
+    # Failing S3 copy redacts all AWS credentials from error message.
+    fail_copy[0] = True
+    with pytest.raises(BackupError) as exc_info:
+        mgr.sync_backup_offsite(snapshot_ids=[src_id_2])
+    for secret in (ak, sk, tok):
+        assert secret not in str(exc_info.value)
+
+    # Zero AWS credentials ever appeared on CLI argv.
+    for argv, _env in seen_calls:
+        joined = " ".join(argv)
+        for secret in (ak, sk, tok):
+            assert secret not in joined

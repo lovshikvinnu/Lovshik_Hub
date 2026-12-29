@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -27,6 +29,9 @@ _OCI_IMAGE_REF_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]{1,5})?(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*"
     r"(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(?:@sha256:[0-9a-f]{64})?$"
 )
+_S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+_S3_PREFIX_RE = re.compile(r"^[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)*$")
+_S3_REGION_RE = re.compile(r"^[a-z0-9-]{2,32}$")
 
 
 def _parse_bool(raw: str, var_name: str) -> bool:
@@ -255,6 +260,17 @@ class Settings(BaseModel):
     backup_scheduler_poll_s: int = Field(default=30, ge=5, le=300)
     backup_cmd_timeout_s: int = Field(default=1800, ge=60, le=7200)
     backup_min_free_bytes: int = Field(default=1_073_741_824, ge=67_108_864)
+
+    # M7 S3-compatible offsite backup settings (boot-resilient; zero disk checks at init).
+    s3_offsite_enabled: bool = False
+    s3_endpoint_url: str | None = None
+    s3_allow_insecure_http: bool = False
+    s3_bucket: str | None = None
+    s3_prefix: str = ""
+    s3_region: str = "us-east-1"
+    s3_credentials_file: Path | None = None
+    s3_restic_password_file: Path | None = None
+    s3_auto_copy: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -579,6 +595,130 @@ class Settings(BaseModel):
     def _validate_backup_min_free_bytes(cls, value: Any) -> int:
         return _validate_strict_int(value, "HUB_BACKUP_MIN_FREE_BYTES")
 
+    @field_validator("s3_offsite_enabled", mode="before")
+    @classmethod
+    def _validate_s3_offsite_enabled(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return _parse_bool(value, "HUB_S3_OFFSITE_ENABLED")
+        raise ValueError("HUB_S3_OFFSITE_ENABLED must be a boolean ('true'/'false').")
+
+    @field_validator("s3_allow_insecure_http", mode="before")
+    @classmethod
+    def _validate_s3_allow_insecure_http(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return _parse_bool(value, "HUB_S3_ALLOW_INSECURE_HTTP")
+        raise ValueError("HUB_S3_ALLOW_INSECURE_HTTP must be a boolean ('true'/'false').")
+
+    @field_validator("s3_auto_copy", mode="before")
+    @classmethod
+    def _validate_s3_auto_copy(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return _parse_bool(value, "HUB_S3_AUTO_COPY")
+        raise ValueError("HUB_S3_AUTO_COPY must be a boolean ('true'/'false').")
+
+    @field_validator("s3_endpoint_url", mode="before")
+    @classmethod
+    def _validate_s3_endpoint_url(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("HUB_S3_ENDPOINT_URL must be a URL string.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("HUB_S3_ENDPOINT_URL must not contain control characters.")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if any(ch.isspace() for ch in cleaned):
+            raise ValueError("HUB_S3_ENDPOINT_URL must not contain whitespace.")
+        parsed = urlsplit(cleaned)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("https", "http"):
+            raise ValueError("HUB_S3_ENDPOINT_URL must use https:// (or http:// in dev with opt-in).")
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            raise ValueError("HUB_S3_ENDPOINT_URL must not embed credentials.")
+        if parsed.query or parsed.fragment or "?" in cleaned or "#" in cleaned:
+            raise ValueError("HUB_S3_ENDPOINT_URL must not contain query strings or fragments.")
+        if not parsed.hostname:
+            raise ValueError("HUB_S3_ENDPOINT_URL must include a valid hostname.")
+        try:
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("HUB_S3_ENDPOINT_URL contains an invalid port.") from exc
+        norm_path = parsed.path.rstrip("/")
+        return f"{scheme}://{parsed.netloc}{norm_path}"
+
+    @field_validator("s3_bucket", mode="before")
+    @classmethod
+    def _validate_s3_bucket(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("HUB_S3_BUCKET must be a valid bucket name string.")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not _S3_BUCKET_RE.fullmatch(cleaned) or ".." in cleaned:
+            raise ValueError(f"HUB_S3_BUCKET is not a valid S3 bucket name: {cleaned!r}.")
+        try:
+            ipaddress.IPv4Address(cleaned)
+        except ValueError:
+            pass
+        else:
+            raise ValueError("HUB_S3_BUCKET must not be formatted as an IPv4 address.")
+        return cleaned
+
+    @field_validator("s3_prefix", mode="before")
+    @classmethod
+    def _validate_s3_prefix(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("HUB_S3_PREFIX must be a safe relative path string.")
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        if cleaned.startswith("/") or cleaned.endswith("/") or "\\" in cleaned:
+            raise ValueError("HUB_S3_PREFIX must not have leading/trailing slashes or backslashes.")
+        if not _S3_PREFIX_RE.fullmatch(cleaned):
+            raise ValueError(f"HUB_S3_PREFIX contains invalid characters: {cleaned!r}.")
+        if any(seg in (".", "..") for seg in cleaned.split("/")):
+            raise ValueError("HUB_S3_PREFIX must not contain '.' or '..' segments.")
+        return cleaned
+
+    @field_validator("s3_region", mode="before")
+    @classmethod
+    def _validate_s3_region(cls, value: Any) -> str:
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("HUB_S3_REGION must be a valid region string.")
+        cleaned = value.strip().lower()
+        if not _S3_REGION_RE.fullmatch(cleaned):
+            raise ValueError(f"HUB_S3_REGION is invalid: {value!r}.")
+        return cleaned
+
+    @field_validator("s3_credentials_file", mode="before")
+    @classmethod
+    def _validate_s3_credentials_file(cls, value: Any) -> Path | None:
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return _normalize_path_abs(value, "HUB_S3_CREDENTIALS_FILE")
+
+    @field_validator("s3_restic_password_file", mode="before")
+    @classmethod
+    def _validate_s3_restic_password_file(cls, value: Any) -> Path | None:
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return _normalize_path_abs(value, "HUB_S3_RESTIC_PASSWORD_FILE")
+
     @field_validator("ingress_domain_suffix", mode="before")
     @classmethod
     def _validate_ingress_domain_suffix(cls, value: Any) -> str:
@@ -645,6 +785,27 @@ class Settings(BaseModel):
             if _paths_overlap(pw_abs, other_path) or _paths_overlap(pw_real, Path(os.path.realpath(str(other_path)))):
                 raise ValueError(
                     f"HUB_RESTIC_PASSWORD_FILE must not overlap {other_label}."
+                )
+        if self.env == "production" and self.s3_allow_insecure_http:
+            raise ValueError(
+                "HUB_S3_ALLOW_INSECURE_HTTP=true is forbidden when HUB_ENV=production."
+            )
+        if self.s3_endpoint_url is not None and self.s3_endpoint_url.startswith("http://"):
+            if not (self.env == "development" and self.s3_allow_insecure_http):
+                raise ValueError(
+                    "HTTP S3 endpoint requires HUB_ENV=development and HUB_S3_ALLOW_INSECURE_HTTP=true."
+                )
+        if self.s3_offsite_enabled:
+            missing: list[str] = []
+            if not self.s3_endpoint_url:
+                missing.append("HUB_S3_ENDPOINT_URL")
+            if not self.s3_bucket:
+                missing.append("HUB_S3_BUCKET")
+            if self.s3_credentials_file is None:
+                missing.append("HUB_S3_CREDENTIALS_FILE")
+            if missing:
+                raise ValueError(
+                    f"HUB_S3_OFFSITE_ENABLED=true requires: {', '.join(missing)}."
                 )
         return self
 
@@ -778,6 +939,33 @@ class Settings(BaseModel):
             kwargs["backup_cmd_timeout_s"] = source["HUB_BACKUP_CMD_TIMEOUT_S"]
         if "HUB_BACKUP_MIN_FREE_BYTES" in source:
             kwargs["backup_min_free_bytes"] = source["HUB_BACKUP_MIN_FREE_BYTES"]
+        if "HUB_S3_OFFSITE_ENABLED" in source:
+            kwargs["s3_offsite_enabled"] = _parse_bool(
+                source["HUB_S3_OFFSITE_ENABLED"],
+                "HUB_S3_OFFSITE_ENABLED",
+            )
+        if "HUB_S3_ENDPOINT_URL" in source:
+            kwargs["s3_endpoint_url"] = source["HUB_S3_ENDPOINT_URL"]
+        if "HUB_S3_ALLOW_INSECURE_HTTP" in source:
+            kwargs["s3_allow_insecure_http"] = _parse_bool(
+                source["HUB_S3_ALLOW_INSECURE_HTTP"],
+                "HUB_S3_ALLOW_INSECURE_HTTP",
+            )
+        if "HUB_S3_BUCKET" in source:
+            kwargs["s3_bucket"] = source["HUB_S3_BUCKET"]
+        if "HUB_S3_PREFIX" in source:
+            kwargs["s3_prefix"] = source["HUB_S3_PREFIX"]
+        if "HUB_S3_REGION" in source:
+            kwargs["s3_region"] = source["HUB_S3_REGION"]
+        if "HUB_S3_CREDENTIALS_FILE" in source:
+            kwargs["s3_credentials_file"] = source["HUB_S3_CREDENTIALS_FILE"]
+        if "HUB_S3_RESTIC_PASSWORD_FILE" in source:
+            kwargs["s3_restic_password_file"] = source["HUB_S3_RESTIC_PASSWORD_FILE"]
+        if "HUB_S3_AUTO_COPY" in source:
+            kwargs["s3_auto_copy"] = _parse_bool(
+                source["HUB_S3_AUTO_COPY"],
+                "HUB_S3_AUTO_COPY",
+            )
 
         return cls(**kwargs)
 

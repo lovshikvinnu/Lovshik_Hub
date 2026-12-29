@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from hub.agent.backup import BackupManager, LocalResticRepository
+from hub.agent.backup import BackupManager, LocalResticRepository, S3ResticRepository
 from hub.agent.caddy import CaddyManager
 from hub.agent.compose import StackManager
 from hub.agent.docker_inspect import DockerInspector
@@ -83,6 +83,32 @@ def main() -> None:
         max_pids_limit=settings.max_pids_limit,
         allow_container_swap=settings.allow_container_swap,
     )
+    forbidden_backup_roots = (
+        repo_root,
+        repo_root / "config",
+        repo_root / "data",
+        settings.projects_root,
+        settings.agent_runtime_dir,
+        settings.sops_secrets_dir,
+        settings.restic_repository,
+        settings.backup_staging_dir,
+        settings.backup_restore_drill_dir,
+    )
+    s3_backend: S3ResticRepository | None = None
+    if (
+        settings.s3_offsite_enabled
+        and settings.s3_endpoint_url is not None
+        and settings.s3_bucket is not None
+        and settings.s3_credentials_file is not None
+    ):
+        s3_backend = S3ResticRepository(
+            endpoint_url=settings.s3_endpoint_url,
+            bucket=settings.s3_bucket,
+            prefix=settings.s3_prefix,
+            region=settings.s3_region,
+            credentials_file=settings.s3_credentials_file,
+            forbidden_key_roots=forbidden_backup_roots,
+        )
     backup_manager = BackupManager(
         backend=LocalResticRepository(settings.restic_repository),
         password_file=settings.restic_password_file,
@@ -95,20 +121,12 @@ def main() -> None:
         hook_output_max_bytes=settings.backup_hook_output_max_bytes,
         cmd_timeout_s=settings.backup_cmd_timeout_s,
         min_free_bytes=settings.backup_min_free_bytes,
-        forbidden_key_roots=(
-            repo_root,
-            repo_root / "config",
-            repo_root / "data",
-            settings.projects_root,
-            settings.agent_runtime_dir,
-            settings.sops_secrets_dir,
-            settings.restic_repository,
-            settings.backup_staging_dir,
-            settings.backup_restore_drill_dir,
-        ),
+        forbidden_key_roots=forbidden_backup_roots,
         env=settings.env,
         secret_provider=secret_provider,
         log_redactor=log_redactor,
+        s3_backend=s3_backend,
+        s3_password_file=settings.s3_restic_password_file,
     )
     server = AgentServer(
         config=config,

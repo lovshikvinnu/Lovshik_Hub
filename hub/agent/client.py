@@ -44,6 +44,7 @@ from hub.agent.protocol import (
     RunPreBackupHookParams,
     StopStackParams,
     StreamLogsParams,
+    SyncBackupOffsiteParams,
     SyncCaddyRouteParams,
     UpsertSecretsParams,
     encode_frame,
@@ -614,6 +615,24 @@ class AgentClient:
             request_id=request_id,
             correlation=AgentCorrelation(actor_id=actor_id, app_id=params.app_id),
             op=AgentOp.RESTORE_BACKUP.value,
+            timeout_seconds=timeout_seconds,
+            params=params.model_dump(mode="json", exclude_none=True),
+        )
+        return self.call(req)
+
+    def sync_backup_offsite(
+        self,
+        params: SyncBackupOffsiteParams,
+        *,
+        request_id: str,
+        actor_id: str | None = None,
+        timeout_seconds: float = 1800.0,
+    ) -> dict[str, Any]:
+        """Replicate succeeded local Restic snapshots to the configured S3 repository."""
+        req = AgentRequest(
+            request_id=request_id,
+            correlation=AgentCorrelation(actor_id=actor_id),
+            op=AgentOp.SYNC_BACKUP_OFFSITE.value,
             timeout_seconds=timeout_seconds,
             params=params.model_dump(mode="json", exclude_none=True),
         )

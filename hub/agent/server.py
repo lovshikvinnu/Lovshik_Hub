@@ -54,6 +54,7 @@ from hub.agent.protocol import (
     RunPreBackupHookParams,
     StopStackParams,
     StreamLogsParams,
+    SyncBackupOffsiteParams,
     SyncCaddyRouteParams,
     UpsertSecretsParams,
     is_valid_request_id,
@@ -80,6 +81,7 @@ _BACKUP_EXCLUSIVE_OPS = frozenset(
         AgentOp.PRUNE_BACKUPS.value,
         AgentOp.CHECK_BACKUP_REPO.value,
         AgentOp.RESTORE_BACKUP.value,
+        AgentOp.SYNC_BACKUP_OFFSITE.value,
     }
 )
 
@@ -1148,7 +1150,10 @@ class AgentServer:
                             message="Invalid parameters for init_backup_repo.",
                         ),
                     )
-                result = self._backup_manager.init_repo(confirm_init=init_params.confirm_init)
+                result = self._backup_manager.init_repo(
+                    confirm_init=init_params.confirm_init,
+                    repo_backend=init_params.repo_backend,
+                )
                 return AgentResponse(
                     request_id=request.request_id,
                     ok=True,
@@ -1241,6 +1246,7 @@ class AgentServer:
                     dry_run=prune_params.dry_run,
                     confirm_prune=prune_params.confirm_prune,
                     tags=prune_params.tags,
+                    repo_backend=prune_params.repo_backend,
                 )
                 return AgentResponse(
                     request_id=request.request_id,
@@ -1266,6 +1272,32 @@ class AgentServer:
                     )
                 result = self._backup_manager.check_repo(
                     read_data_subset=chk_params.read_data_subset,
+                    repo_backend=chk_params.repo_backend,
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    ok=True,
+                    duration_ms=_elapsed_ms(),
+                    result=result,
+                )
+
+            if request.op == AgentOp.SYNC_BACKUP_OFFSITE.value and self._backup_manager is not None:
+                try:
+                    sync_params = SyncBackupOffsiteParams.model_validate(request.params)
+                except ValidationError:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        ok=False,
+                        duration_ms=_elapsed_ms(),
+                        error=AgentErrorPayload(
+                            code=AgentErrorCode.INVALID_REQUEST,
+                            phase="validation",
+                            retryable=False,
+                            message="Invalid parameters for sync_backup_offsite.",
+                        ),
+                    )
+                result = self._backup_manager.sync_backup_offsite(
+                    snapshot_ids=sync_params.snapshot_ids,
                 )
                 return AgentResponse(
                     request_id=request.request_id,
@@ -1296,6 +1328,7 @@ class AgentServer:
                     mode=res_params.mode,
                     app_id=res_params.app_id,
                     target_volumes=res_params.target_volumes,
+                    repo_backend=res_params.repo_backend,
                 )
                 return AgentResponse(
                     request_id=request.request_id,
