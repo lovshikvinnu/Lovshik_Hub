@@ -4,8 +4,28 @@
 # to keep the Hub Admin port and internal app ports unreachable from WAN_IFACE.
 set -euo pipefail
 
-if [[ "$(id -u)" -ne 0 ]]; then
-    echo "ERROR: ufw-setup.sh must be run as root." >&2
+# Defaults to dry-run (no root required); pass --apply as root to mutate firewall rules.
+DRY_RUN=1
+if [[ "$#" -gt 1 ]]; then
+    echo "ERROR: Usage: $0 [--dry-run|--apply]" >&2
+    exit 1
+elif [[ "$#" -eq 1 ]]; then
+    case "$1" in
+        --apply)
+            DRY_RUN=0
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            ;;
+        *)
+            echo "ERROR: Unknown argument '$1'. Usage: $0 [--dry-run|--apply]" >&2
+            exit 1
+            ;;
+    esac
+fi
+
+if [[ "$DRY_RUN" -eq 0 && "$(id -u)" -ne 0 ]]; then
+    echo "ERROR: ufw-setup.sh --apply must be run as root." >&2
     exit 1
 fi
 
@@ -14,7 +34,6 @@ VPN_IFACE="${VPN_IFACE:-tailscale0}"
 SSH_PORT="${SSH_PORT:-22}"
 HUB_ADMIN_PORT="${HUB_ADMIN_PORT:-8443}"
 ALLOW_VPN_UDP_PORT="${ALLOW_VPN_UDP_PORT:-}"
-DRY_RUN="${DRY_RUN:-0}"
 AFTER_RULES="${AFTER_RULES:-/etc/ufw/after.rules}"
 
 validate_iface() {
@@ -56,12 +75,13 @@ read -r -d '' DOCKER_USER_BLOCK <<EOF || true
 ${DOCKER_USER_BEGIN}
 *filter
 :DOCKER-USER - [0:0]
+-F DOCKER-USER
 -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 -A DOCKER-USER -i lo -j RETURN
 -A DOCKER-USER -i ${VPN_IFACE} -p tcp -m conntrack --ctorigdstport ${HUB_ADMIN_PORT} -j RETURN
 -A DOCKER-USER -i ${WAN_IFACE} -p tcp -m conntrack --ctorigdstport 80 -j RETURN
 -A DOCKER-USER -i ${WAN_IFACE} -p tcp -m conntrack --ctorigdstport 443 -j RETURN
--A DOCKER-USER -i ${WAN_IFACE} -p tcp -m conntrack --ctorigdstport ${HUB_ADMIN_PORT} -j DROP
+-A DOCKER-USER ! -i ${VPN_IFACE} -p tcp -m conntrack --ctorigdstport ${HUB_ADMIN_PORT} -j DROP
 -A DOCKER-USER -i ${WAN_IFACE} -m conntrack --ctstate NEW -j DROP
 -A DOCKER-USER -j RETURN
 COMMIT

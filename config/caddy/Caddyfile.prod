@@ -14,6 +14,8 @@
 # Supply a private-CA or DNS-01 certificate pair at /etc/lovshik-hub/admin-tls/.
 {$HUB_ADMIN_HOST}:8443 {
 	tls /etc/caddy/admin-tls/fullchain.pem /etc/caddy/admin-tls/privkey.pem
+	@not_vpn not remote_ip {$HUB_ADMIN_ALLOWED_CIDRS}
+	abort @not_vpn
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -61,10 +63,12 @@
 	handle {
 		root * /srv/hub-ui
 		encode zstd gzip
-		try_files {path} /index.html
-		@html path / /index.html
-		header @html Cache-Control "no-store"
-		file_server
+		route {
+			try_files {path} /index.html
+			@html path / /index.html
+			header @html Cache-Control "no-store"
+			file_server
+		}
 	}
 }
 

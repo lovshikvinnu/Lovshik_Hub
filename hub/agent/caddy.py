@@ -95,7 +95,7 @@ def render_caddy_snippet(params: SyncCaddyRouteParams) -> str:
     return "\n".join(lines)
 
 
-def _ensure_dir_no_symlink(path: Path, *, mode: int = 0o750) -> None:
+def _ensure_dir_no_symlink(path: Path, *, mode: int = 0o755) -> None:
     if not os.path.lexists(path):
         os.makedirs(path, mode=mode, exist_ok=True)
         os.chmod(path, mode)
@@ -113,7 +113,8 @@ def _write_snippet_file(path: Path, content: bytes, *, mode: int = 0o644) -> Non
     fd = os.open(tmp_path, flags, mode)
     with os.fdopen(fd, "wb") as handle:
         handle.write(content)
-    os.chmod(tmp_path, mode)
+        # Explicit fchmod ignores hub-agent's UMask=0077 so hub-caddy (cap_drop: ALL) can read.
+        os.fchmod(handle.fileno(), mode)
     os.replace(tmp_path, path)
 
 

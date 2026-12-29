@@ -67,6 +67,7 @@ def test_env_examples_match_settings_fields_and_load_cleanly() -> None:
     assert caddy_env["HUB_ADMIN_PORT"] == "8443"
     assert caddy_env["HUB_PUBLIC_BIND_IP"] == "203.0.113.10"
     assert caddy_env["HUB_VPN_BIND_IP"] == "100.64.0.10"
+    assert caddy_env["HUB_ADMIN_ALLOWED_CIDRS"] == "100.64.0.0/10 10.10.0.0/24 127.0.0.1/32"
     assert caddy_env["HUB_WEB_GID"].isdigit()
     assert caddy_env["HUB_WEB_SOCK_DIR"] == "/run/lovshik-hub-web"
 
@@ -81,6 +82,7 @@ def test_systemd_units_and_tmpfiles_enforce_socket_and_privilege_boundaries() ->
     assert "Group=hub-web" in api_unit
     assert "SupplementaryGroups=hub-ipc" in api_unit
     assert "UMask=0007" in api_unit
+    assert "RuntimeDirectoryPreserve=yes" in api_unit
     assert "--uds /run/lovshik-hub-web/hub-api.sock" in api_unit
     assert "--no-proxy-headers" in api_unit
     assert "--host" not in api_unit
@@ -89,6 +91,7 @@ def test_systemd_units_and_tmpfiles_enforce_socket_and_privilege_boundaries() ->
     assert "NoNewPrivileges=true" in api_unit
     assert "ProtectSystem=strict" in api_unit
     assert "/var/run/docker.sock" in api_unit  # InaccessiblePaths
+    assert "/var/lib/lovshik-hub/caddy" in api_unit  # InaccessiblePaths
     assert "docker" not in re.findall(r"SupplementaryGroups=.*", api_unit)[0]
 
     agent_unit = (SYSTEMD_DIR / "hub-agent.service").read_text(encoding="utf-8")
@@ -96,6 +99,8 @@ def test_systemd_units_and_tmpfiles_enforce_socket_and_privilege_boundaries() ->
     assert "Group=hub-ipc" in agent_unit
     assert "SupplementaryGroups=docker" in agent_unit
     assert "UMask=0077" in agent_unit
+    assert "RuntimeDirectoryPreserve=yes" in agent_unit
+    assert "/run/lovshik-hub-web" in re.findall(r"InaccessiblePaths=.*", agent_unit)[0]
     assert "NoNewPrivileges=true" in agent_unit
     assert "ProtectSystem=strict" in agent_unit
     assert "ExecStart=/opt/lovshik-hub/.venv/bin/python -m hub.agent" in agent_unit
@@ -118,17 +123,39 @@ def test_provision_users_and_ufw_scripts_are_executable_and_valid_bash() -> None
     assert "hub-ipc" in provision_src and "hub-web" in provision_src
     assert "2750" in provision_src  # staging setgid
     assert "2770" in provision_src  # restore-drills setgid
+    for caddy_sub in (
+        "/var/lib/lovshik-hub/caddy",
+        "/var/lib/lovshik-hub/caddy/snippets",
+        "/var/lib/lovshik-hub/caddy/sites-enabled",
+        "/var/lib/lovshik-hub/caddy/staging",
+    ):
+        assert f"ensure_dir {caddy_sub} hub-agent hub-agent 0755" in provision_src
     assert "HUB_WEB_GID" in provision_src and "HUB_API_UID" in provision_src
     assert "id -nG hub-api" in provision_src
 
     ufw_src = (FIREWALL_DIR / "ufw-setup.sh").read_text(encoding="utf-8")
+    assert "--apply" in ufw_src
     assert "DOCKER-USER" in ufw_src
+    assert "-F DOCKER-USER" in ufw_src
+    assert "! -i ${VPN_IFACE}" in ufw_src
     assert "--ctorigdstport" in ufw_src
     assert "8443" in ufw_src
+
+    dry_proc = subprocess.run(
+        [str(FIREWALL_DIR / "ufw-setup.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry_proc.returncode == 0, dry_proc.stderr
+    assert "[DRY-RUN]" in dry_proc.stdout
+    assert "-F DOCKER-USER" in dry_proc.stdout
 
     nft_src = (FIREWALL_DIR / "nftables.conf.example").read_text(encoding="utf-8")
     assert "ADMIN_PORT = 8443" in nft_src
     assert "meta l4proto tcp ct original proto-dst" in nft_src
+    assert "iifname != $VPN_IF tcp dport $ADMIN_PORT drop" in nft_src
+    assert "iifname != $VPN_IF meta l4proto tcp ct original proto-dst $ADMIN_PORT drop" in nft_src
     assert "flush ruleset\n" not in nft_src  # must not wipe Docker tables
 
 
@@ -149,14 +176,22 @@ def test_compose_caddy_prod_and_caddyfile_prod_invariants() -> None:
     assert not any("docker.sock" in v for v in volumes)
 
     assert any("HUB_WEB_GID" in str(g) for g in svc["group_add"])
+    assert "HUB_ADMIN_ALLOWED_CIDRS" in svc["environment"]
     assert "no-new-privileges:true" in svc["security_opt"]
     assert "ALL" in svc["cap_drop"]
     assert "NET_BIND_SERVICE" in svc["cap_add"]
+    assert "DAC_OVERRIDE" not in svc["cap_add"]
+    assert "DAC_READ_SEARCH" not in svc["cap_add"]
+    assert compose["networks"]["hub_ingress"]["external"] is True
+    assert compose["networks"]["hub_ingress"]["name"] == "hub_ingress"
 
     caddyfile = (CADDY_DIR / "Caddyfile.prod").read_text(encoding="utf-8")
     assert "admin unix//tmp/caddy-admin.sock" in caddyfile
     assert "\tlocal_certs" not in caddyfile
     assert "tls internal" not in caddyfile
+    assert "@not_vpn not remote_ip {$HUB_ADMIN_ALLOWED_CIDRS}" in caddyfile
+    assert "abort @not_vpn" in caddyfile
+    assert "route {" in caddyfile
     assert "unix//run/lovshik-hub-web/hub-api.sock" in caddyfile
     assert "/api/v1/apps/*/logs/stream" in caddyfile
     assert "flush_interval -1" in caddyfile

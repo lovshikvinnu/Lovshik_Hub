@@ -91,10 +91,11 @@ ensure_dir /var/lib/lovshik-hub/projects hub-agent hub-ipc 0750
 ensure_dir /var/lib/lovshik-hub/agent hub-agent hub-agent 0700
 ensure_dir /var/lib/lovshik-hub/secrets hub-agent hub-agent 0700
 
-ensure_dir /var/lib/lovshik-hub/caddy hub-agent hub-agent 0750
-ensure_dir /var/lib/lovshik-hub/caddy/snippets hub-agent hub-agent 0750
-ensure_dir /var/lib/lovshik-hub/caddy/sites-enabled hub-agent hub-agent 0750
-ensure_dir /var/lib/lovshik-hub/caddy/staging hub-agent hub-agent 0750
+# 0755 so hub-caddy (cap_drop: ALL, no CAP_DAC_OVERRIDE) can traverse/read snippets.
+ensure_dir /var/lib/lovshik-hub/caddy hub-agent hub-agent 0755
+ensure_dir /var/lib/lovshik-hub/caddy/snippets hub-agent hub-agent 0755
+ensure_dir /var/lib/lovshik-hub/caddy/sites-enabled hub-agent hub-agent 0755
+ensure_dir /var/lib/lovshik-hub/caddy/staging hub-agent hub-agent 0755
 
 HUB_WEB_GID="$(getent group hub-web | cut -d: -f3)"
 HUB_API_UID="$(id -u hub-api)"

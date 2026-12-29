@@ -13,6 +13,7 @@ services:
       - NET_BIND_SERVICE
     environment:
       HUB_ADMIN_HOST: "${HUB_ADMIN_HOST:?HUB_ADMIN_HOST must be set}"
+      HUB_ADMIN_ALLOWED_CIDRS: "${HUB_ADMIN_ALLOWED_CIDRS:?HUB_ADMIN_ALLOWED_CIDRS must be set}"
       HUB_ACME_EMAIL: "${HUB_ACME_EMAIL:?HUB_ACME_EMAIL must be set}"
     ports:
       # Public managed application ingress (ACME TLS).
@@ -44,10 +45,11 @@ services:
         max-size: "10m"
         max-file: "3"
 
+# Run `docker network create hub_ingress` once prior to starting hub-caddy.service.
 networks:
   hub_ingress:
     name: hub_ingress
-    driver: bridge
+    external: true
 
 volumes:
   hub_caddy_data: {}

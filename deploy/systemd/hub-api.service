@@ -13,6 +13,7 @@ WorkingDirectory=/opt/lovshik-hub
 EnvironmentFile=/etc/lovshik-hub/hub-api.env
 RuntimeDirectory=lovshik-hub-web
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 UMask=0007
 ExecStart=/opt/lovshik-hub/.venv/bin/uvicorn hub.app:create_app --factory --uds /run/lovshik-hub-web/hub-api.sock --no-server-header --no-proxy-headers
 Restart=on-failure

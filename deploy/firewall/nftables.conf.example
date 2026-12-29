@@ -33,7 +33,7 @@ table inet lovshik_filter {
 
 		# Hub Admin UI/API strictly on private VPN interface
 		iifname $VPN_IF tcp dport $ADMIN_PORT ct state new accept
-		iifname $WAN_IF tcp dport $ADMIN_PORT drop
+		iifname != $VPN_IF tcp dport $ADMIN_PORT drop
 	}
 
 	chain output {
@@ -59,8 +59,8 @@ table inet lovshik_docker_guard {
 		# Permit only HTTP/HTTPS public ingress forwarded from WAN to hub-caddy
 		iifname $WAN_IF meta l4proto tcp ct original proto-dst { 80, 443 } accept
 
-		# Block direct WAN access to Hub Admin port and any other unexpected DNAT port
-		iifname $WAN_IF meta l4proto tcp ct original proto-dst $ADMIN_PORT drop
+		# Block non-VPN access to Hub Admin port and any other unexpected WAN DNAT port
+		iifname != $VPN_IF meta l4proto tcp ct original proto-dst $ADMIN_PORT drop
 		iifname $WAN_IF ct state new drop
 	}
 }

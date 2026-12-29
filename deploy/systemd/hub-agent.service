@@ -14,6 +14,7 @@ WorkingDirectory=/opt/lovshik-hub
 EnvironmentFile=/etc/lovshik-hub/hub-agent.env
 RuntimeDirectory=lovshik-hub
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 UMask=0077
 ExecStart=/opt/lovshik-hub/.venv/bin/python -m hub.agent
 Restart=on-failure
@@ -37,7 +38,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 SystemCallArchitectures=native
 ReadWritePaths=/run/lovshik-hub /var/lib/lovshik-hub/agent /var/lib/lovshik-hub/projects /var/lib/lovshik-hub/secrets /var/lib/lovshik-hub/restic-repo /var/lib/lovshik-hub/backups/restore-drills /var/lib/lovshik-hub/caddy
-InaccessiblePaths=/var/lib/lovshik-hub/db /etc/lovshik-hub/admin-tls
+InaccessiblePaths=/var/lib/lovshik-hub/db /etc/lovshik-hub/admin-tls /run/lovshik-hub-web
 
 [Install]
 WantedBy=multi-user.target
