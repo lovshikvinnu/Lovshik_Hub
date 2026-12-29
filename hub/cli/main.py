@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 import getpass
+from pathlib import Path
 from typing import TextIO
 
 from hub.cli.admin import (
@@ -15,6 +16,11 @@ from hub.cli.admin import (
 from hub.cli.backup import (
     run_backup_init,
     run_backup_restore_control_plane,
+)
+from hub.cli.system import (
+    DEFAULT_API_SOCKET_PATH,
+    DEFAULT_ENV_DIR,
+    run_system_check_prod,
 )
 from hub.config.settings import Settings
 
@@ -91,6 +97,60 @@ def build_parser() -> argparse.ArgumentParser:
         help="Confirm hub-api is stopped prior to offline SQLite cutover.",
     )
 
+    system_parser = subparsers.add_parser(
+        "system",
+        help="Read-only host and production readiness checks.",
+    )
+    system_subparsers = system_parser.add_subparsers(dest="system_command", required=True)
+
+    check_prod_parser = system_subparsers.add_parser(
+        "check-prod",
+        help="Run non-destructive production pre-flight checks.",
+    )
+    check_prod_parser.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        dest="json_output",
+        help="Emit compact structured JSON report on stdout.",
+    )
+    check_prod_parser.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Exit 1 when any check returns WARN (in addition to FAIL).",
+    )
+    check_prod_parser.add_argument(
+        "--skip-agent",
+        action="store_true",
+        default=False,
+        help="Skip live AgentClient ping and backup status probes.",
+    )
+    check_prod_parser.add_argument(
+        "--skip-caddy",
+        action="store_true",
+        default=False,
+        help="Skip asserting caddy_reachable from agent ping.",
+    )
+    check_prod_parser.add_argument(
+        "--skip-s3",
+        action="store_true",
+        default=False,
+        help="Skip S3 offsite custody and repository initialization checks.",
+    )
+    check_prod_parser.add_argument(
+        "--env-dir",
+        type=Path,
+        default=DEFAULT_ENV_DIR,
+        help="Directory holding production env files (default: /etc/lovshik-hub).",
+    )
+    check_prod_parser.add_argument(
+        "--api-socket-path",
+        type=Path,
+        default=DEFAULT_API_SOCKET_PATH,
+        help="Path to hub-api Unix domain socket (default: /run/lovshik-hub-web/hub-api.sock).",
+    )
+
     return parser
 
 
@@ -140,6 +200,19 @@ def main(
             settings=settings,
             stdout=stdout,
             stderr=stderr,
+        )
+
+    if args.command == "system" and args.system_command == "check-prod":
+        return run_system_check_prod(
+            json_output=bool(args.json_output),
+            strict=bool(args.strict),
+            skip_agent=bool(args.skip_agent),
+            skip_caddy=bool(args.skip_caddy),
+            skip_s3=bool(args.skip_s3),
+            env_dir=args.env_dir,
+            api_socket_path=args.api_socket_path,
+            settings=settings,
+            stdout=stdout,
         )
 
     parser.print_help(file=stderr)
