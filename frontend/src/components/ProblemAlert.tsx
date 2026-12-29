@@ -24,6 +24,7 @@ export function ProblemAlert({
         <AlertTriangle
           className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-critical)]"
           strokeWidth={1.75}
+          aria-hidden="true"
         />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="font-mono text-[11px] font-medium text-[var(--status-critical-text)] tabular-nums">
