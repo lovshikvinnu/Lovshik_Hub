@@ -217,7 +217,7 @@ describe("M4 Observability UI", () => {
     expect(await screen.findByText("Agent Offline (Degraded)")).toBeInTheDocument();
   });
 
-  it("HostTelemetryBar reserves a stable 40px slot across loading, unavailable, degraded, and ready states", async () => {
+  it("HostTelemetryBar reserves a consistent height slot (h-14 mobile, sm:h-10 desktop) across all states", async () => {
     let resolveFetch!: (res: Response) => void;
     fetchSpy.mockImplementationOnce(
       () =>
@@ -228,7 +228,7 @@ describe("M4 Observability UI", () => {
     const { unmount } = renderWithProviders(<HostTelemetryBar />);
     const loadingBar = screen.getByTestId("telemetry-bar");
     expect(loadingBar).toHaveAttribute("data-state", "loading");
-    expect(loadingBar).toHaveClass("h-10");
+    expect(loadingBar).toHaveClass("h-14", "sm:h-10");
     expect(screen.getByRole("status", { name: "Loading host telemetry" })).toBeInTheDocument();
 
     act(() => {
@@ -237,10 +237,10 @@ describe("M4 Observability UI", () => {
     expect(await screen.findByText("23.4%")).toBeInTheDocument();
     const readyBar = screen.getByTestId("telemetry-bar");
     expect(readyBar).toHaveAttribute("data-state", "ready");
-    expect(readyBar).toHaveClass("min-h-10", "sm:h-10");
+    expect(readyBar).toHaveClass("h-14", "sm:h-10");
     unmount();
 
-    // Unavailable (error with no cached snapshot) keeps stable 40px slot and shows no fake metrics.
+    // Unavailable (error with no cached snapshot) keeps identical slot height and shows no fake metrics.
     fetchSpy.mockResolvedValueOnce(problemResponse(500, "INTERNAL_ERROR", "Backend error."));
     const { unmount: unmountErr } = renderWithProviders(<HostTelemetryBar />);
     const unavailableBar = await screen.findByText("Telemetry unavailable");
@@ -248,15 +248,16 @@ describe("M4 Observability UI", () => {
       "data-state",
       "unavailable",
     );
-    expect(unavailableBar.closest("[data-testid='telemetry-bar']")).toHaveClass("h-10");
+    expect(unavailableBar.closest("[data-testid='telemetry-bar']")).toHaveClass("h-14", "sm:h-10");
+    expect(screen.queryByText("23.4%")).not.toBeInTheDocument();
     unmountErr();
 
-    // Degraded state reserves min-h-10 slot.
+    // Degraded state reserves the exact same slot height.
     fetchSpy.mockResolvedValueOnce(jsonResponse(OFFLINE_STATUS));
     renderWithProviders(<HostTelemetryBar />);
     expect(await screen.findByText("Agent Offline (Degraded)")).toBeInTheDocument();
     expect(screen.getByTestId("telemetry-bar")).toHaveAttribute("data-state", "degraded");
-    expect(screen.getByTestId("telemetry-bar")).toHaveClass("min-h-10");
+    expect(screen.getByTestId("telemetry-bar")).toHaveClass("h-14", "sm:h-10");
   });
 
   it("SystemStatusPage renders cgroup v2 badges, shared disk label, budget, and degraded banner", async () => {
