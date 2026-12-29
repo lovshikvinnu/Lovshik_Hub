@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { AppRoutes, createQueryClient } from "../App";
 import { AuthProvider } from "../auth/AuthContext";
+import { THEME_STORAGE_KEY, ThemeProvider } from "../theme/ThemeContext";
 import { apiFetch, HubProblemError } from "../api/client";
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -58,13 +59,15 @@ const ME_PAYLOAD = {
 function renderApp(initialEntries: string[]) {
   const qc = createQueryClient();
   return render(
-    <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={initialEntries}>
-        <AuthProvider>
-          <AppRoutes />
-        </AuthProvider>
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={initialEntries}>
+          <AuthProvider>
+            <AppRoutes />
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
 }
 
@@ -314,7 +317,7 @@ describe("Lovshik Hub frontend M3-T3", () => {
     await expect(apiFetch("/api/v1/apps")).rejects.toBeInstanceOf(HubProblemError);
   });
 
-  it("opens AppShell mobile navigation drawer, closes on Escape, and restores focus", async () => {
+  it("opens AppShell mobile navigation drawer, traps Tab focus, closes on Escape, and restores focus", async () => {
     fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
@@ -332,16 +335,70 @@ describe("Lovshik Hub frontend M3-T3", () => {
     expect(await screen.findByText("No applications registered")).toBeInTheDocument();
 
     const opener = screen.getByRole("button", { name: "Open navigation" });
+    expect(opener).toHaveAttribute("aria-expanded", "false");
     await user.click(opener);
+    expect(opener).toHaveAttribute("aria-expanded", "true");
 
     const drawer = await screen.findByRole("dialog", { name: "Navigation menu" });
     expect(drawer).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus();
+    const closeBtn = screen.getByRole("button", { name: "Close navigation" });
+    expect(closeBtn).toHaveFocus();
+
+    // Reverse Shift+Tab from the first focusable item wraps inside the drawer (never escapes).
+    await user.tab({ shift: true });
+    expect(drawer.contains(document.activeElement)).toBe(true);
+    expect(closeBtn).not.toHaveFocus();
+
+    // Forward Tab from the last focusable item wraps back to Close navigation.
+    await user.tab();
+    expect(closeBtn).toHaveFocus();
+
+    // ThemeToggle is accessible inside the drawer sidebar footer as well.
+    expect(drawer.querySelector('[role="radiogroup"][aria-label="Color theme"]')).toBeInTheDocument();
 
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Navigation menu" })).not.toBeInTheDocument();
     });
+    expect(opener).toHaveAttribute("aria-expanded", "false");
     expect(opener).toHaveFocus();
+  });
+
+  it("supports theme switching on LoginPage using only hub_theme in localStorage", async () => {
+    window.localStorage.clear();
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") {
+        return problemResponse(401, "AUTH_REQUIRED", "Authentication required.");
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/login"]);
+    expect(await screen.findByText("Administrator sign-in")).toBeInTheDocument();
+
+    const lightBtn = screen.getByRole("radio", { name: "Light" });
+    const darkBtn = screen.getByRole("radio", { name: "Dark" });
+    const systemBtn = screen.getByRole("radio", { name: "System" });
+
+    await user.click(lightBtn);
+    expect(lightBtn).toHaveAttribute("aria-checked", "true");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+
+    await user.click(darkBtn);
+    expect(darkBtn).toHaveAttribute("aria-checked", "true");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+
+    await user.click(systemBtn);
+    expect(systemBtn).toHaveAttribute("aria-checked", "true");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
+
+    for (const [key] of lsSetSpy.mock.calls) {
+      expect(key).toBe(THEME_STORAGE_KEY);
+    }
+    expect(ssSetSpy).not.toHaveBeenCalled();
   });
 });
