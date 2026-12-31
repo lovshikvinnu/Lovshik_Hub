@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Lock, Plus, ServerOff, Trash2 } from "lucide-react";
+import { Plus, ServerOff, Trash2 } from "lucide-react";
 import { HubProblemError } from "../../api/client";
 import { secretsApi } from "../../api/endpoints";
 import type { AppDetail } from "../../api/types";
+import { Banner } from "../../components/Banner";
 import { EmptyState } from "../../components/EmptyState";
 import { Modal } from "../../components/Modal";
 import { ProblemAlert } from "../../components/ProblemAlert";
+import { SkeletonBar, SkeletonRows } from "../../components/Skeleton";
 import { StateBadge } from "../../components/StateBadge";
 
 interface SecretInputRow {
@@ -112,7 +114,6 @@ export function SecretsTab({ app }: { app: AppDetail }) {
       setNotice(`Secret key ${deletingKey} removed.`);
       await queryClient.invalidateQueries({ queryKey: ["secrets", app.app_id] });
     } catch (err) {
-      setDeletingKey(null);
       setError(err);
     } finally {
       setSaving(false);
@@ -135,7 +136,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
   if (isUnavailable) {
     return (
       <EmptyState
-        icon={<ServerOff className="h-5 w-5 text-[var(--status-warning)]" strokeWidth={1.5} />}
+        icon={<ServerOff className="h-5 w-5 text-[var(--status-warning)]" strokeWidth={1.5} aria-hidden="true" />}
         title="Secrets backend unavailable"
         description="The execution agent or SOPS/age backend is currently unavailable."
         action={
@@ -152,8 +153,11 @@ export function SecretsTab({ app }: { app: AppDetail }) {
   }
   if (query.isLoading) {
     return (
-      <div className="py-12 text-center text-xs text-ink-secondary">
-        Loading secret metadata…
+      <div className="space-y-4" role="status" aria-label="Loading secret metadata">
+        <SkeletonBar className="h-12 w-full" />
+        <div className="ui-panel overflow-hidden">
+          <SkeletonRows rows={3} columns={3} />
+        </div>
       </div>
     );
   }
@@ -168,56 +172,35 @@ export function SecretsTab({ app }: { app: AppDetail }) {
 
   return (
     <div className="space-y-5 text-xs">
-      <div className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-info)] bg-subtle px-3.5 py-2.5 text-ink-secondary">
-        <Lock
-          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-info)]"
-          strokeWidth={1.75}
-        />
-        <p>
-          Encrypted via SOPS + age by <span className="font-mono text-ink">hub-agent</span>. Values
-          are strictly write-only and cannot be retrieved after saving.
-        </p>
-      </div>
+      <Banner tone="info">
+        Encrypted via SOPS + age by <span className="font-mono text-ink">hub-agent</span>. Values
+        are strictly write-only and cannot be retrieved after saving.
+      </Banner>
 
       {data.missing_required.length > 0 && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle px-3.5 py-2.5 text-ink"
-        >
-          <AlertTriangle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-critical)]"
-            strokeWidth={1.75}
-          />
-          <p className="text-ink-secondary">
-            Missing required secret(s):{" "}
-            <span className="font-mono font-medium text-[var(--status-critical-text)]">
-              {data.missing_required.join(", ")}
-            </span>
-            . Deployments will fail pre-flight until these keys are provided.
-          </p>
-        </div>
+        <Banner tone="critical">
+          Missing required secret(s):{" "}
+          <span className="font-mono font-medium text-[var(--status-critical-text)]">
+            {data.missing_required.join(", ")}
+          </span>
+          . Deployments will fail pre-flight until these keys are provided.
+        </Banner>
       )}
 
       {data.pending_redeploy && (
-        <div className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle px-3.5 py-2.5 text-ink">
-          <AlertTriangle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]"
-            strokeWidth={1.75}
-          />
-          <p className="text-ink-secondary">
-            Secrets changed since the last succeeded deployment. Redeploy or restart to inject
-            updated values.
-          </p>
-        </div>
+        <Banner tone="warning">
+          Secrets changed since the last succeeded deployment. Redeploy or restart to inject
+          updated values.
+        </Banner>
       )}
 
-      <div className="ui-panel grid divide-y divide-hairline overflow-hidden sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+      <div className="ui-panel grid gap-px overflow-hidden bg-hairline sm:grid-cols-3">
         {[
           { label: "SOPS Configured", ok: data.sops_configured },
           { label: "SOPS Available", ok: data.sops_available },
           { label: "age Key Ready", ok: data.age_key_ready },
         ].map((item) => (
-          <div key={item.label} className="flex items-center justify-between px-4 py-2.5">
+          <div key={item.label} className="flex items-center justify-between bg-surface px-4 py-2.5">
             <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
               {item.label}
             </span>
@@ -228,7 +211,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
 
       <section className="ui-panel overflow-hidden">
         <div className="flex items-center justify-between border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-ink">Secret Key Status (Write-Only)</h2>
+          <h2 className="text-[13px] font-semibold text-ink">Secret Key Status (Write-Only)</h2>
           <span className="text-[11px] text-ink-muted">
             {data.file_exists ? "Encrypted file present" : "No encrypted file"}
           </span>
@@ -238,58 +221,58 @@ export function SecretsTab({ app }: { app: AppDetail }) {
             No required or configured secret keys.
           </div>
         ) : (
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-surface">
-              <tr>
-                <th className="ui-th">Key Name</th>
-                <th className="ui-th">Status</th>
-                <th className="ui-th text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-hairline">
-              {statusRows.map((item) => (
-                <tr key={item.key} className="hover:bg-subtle">
-                  <td className="ui-td ui-mono-id text-ink">{item.key}</td>
-                  <td className="ui-td">
-                    <span className="inline-flex items-center gap-2">
-                      <StateBadge value={item.badge} />
-                      <span className="text-ink-secondary">{item.statusLabel}</span>
-                    </span>
-                  </td>
-                  <td className="ui-td text-right">
-                    {item.canDelete && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDeleteReason("");
-                          setDeletingKey(item.key);
-                        }}
-                        className="ui-btn-danger py-1 text-[11px]"
-                      >
-                        Delete
-                      </button>
-                    )}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-hairline bg-surface">
+                <tr>
+                  <th scope="col" className="ui-th">Key Name</th>
+                  <th scope="col" className="ui-th">Status</th>
+                  <th scope="col" className="ui-th text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-hairline">
+                {statusRows.map((item) => (
+                  <tr key={item.key} className="hover:bg-subtle">
+                    <td className="ui-td ui-mono-id text-ink">{item.key}</td>
+                    <td className="ui-td">
+                      <span className="inline-flex items-center gap-2">
+                        <StateBadge value={item.badge} />
+                        <span className="text-ink-secondary">{item.statusLabel}</span>
+                      </span>
+                    </td>
+                    <td className="ui-td text-right">
+                      {item.canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setDeleteReason("");
+                            setDeletingKey(item.key);
+                          }}
+                          className="ui-btn-danger py-1 text-[11px]"
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 
-      {error != null && <ProblemAlert error={error} />}
+      {!deletingKey && error != null && <ProblemAlert error={error} />}
       {notice && (
-        <div
-          role="status"
-          className="rounded-md border border-hairline border-l-2 border-l-[var(--status-healthy)] bg-subtle px-3.5 py-2.5 text-ink"
-        >
+        <Banner tone="healthy" role="status" onDismiss={() => setNotice(null)}>
           {notice}
-        </div>
+        </Banner>
       )}
 
       <form onSubmit={(ev) => void handleSubmit(ev)} className="ui-panel overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-ink">Add / Update Secrets</h2>
+          <h2 className="text-[13px] font-semibold text-ink">Add / Update Secrets</h2>
           <div className="flex items-center gap-2">
             {data.missing_required.length > 0 && (
               <button
@@ -305,7 +288,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
               onClick={() => setRows((prev) => [...prev, { key: "", value: "" }])}
               className="ui-btn-secondary py-1 text-[11px]"
             >
-              <Plus className="h-3 w-3" strokeWidth={2} />
+              <Plus className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
               Add row
             </button>
           </div>
@@ -351,7 +334,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
                     onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
                     className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-[var(--status-critical-text)]"
                   >
-                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -387,13 +370,14 @@ export function SecretsTab({ app }: { app: AppDetail }) {
         title={deletingKey ? `Delete secret ${deletingKey}?` : "Delete secret?"}
       >
         <div className="space-y-4 text-xs">
+          {error != null && <ProblemAlert error={error} />}
           {isDeletingRequired && (
-            <div className="rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle p-3 text-[var(--status-warning-text)]">
+            <Banner tone="warning">
               Warning: <span className="font-mono">{deletingKey}</span> is declared as a{" "}
               <strong className="font-medium">required</strong> secret in{" "}
               <span className="font-mono">hub-app.yaml</span>. Deleting it will block future
               deployments until re-added.
-            </div>
+            </Banner>
           )}
           <p className="text-ink-secondary">
             This permanently removes <span className="font-mono text-ink">{deletingKey}</span> from
@@ -419,7 +403,7 @@ export function SecretsTab({ app }: { app: AppDetail }) {
               type="button"
               disabled={saving}
               onClick={() => void handleDeleteConfirm()}
-              className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-50"
+              className="ui-btn-danger-solid"
             >
               Confirm delete
             </button>

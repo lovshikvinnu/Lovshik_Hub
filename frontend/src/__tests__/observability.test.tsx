@@ -385,8 +385,8 @@ describe("M4 Observability UI", () => {
     const { unmount } = renderWithProviders(<RuntimeTab app={SAMPLE_APP} />);
     expect(await screen.findByText("OOM Killed")).toBeInTheDocument();
     expect(screen.getByText("Restart Loop")).toBeInTheDocument();
-    expect(screen.getByTestId("mem-bar-web").className).toContain("bg-rose-500");
-    expect(screen.getByTestId("mem-bar-worker").className).toContain("bg-amber-500");
+    expect(screen.getByTestId("mem-bar-web")).toHaveAttribute("data-tone", "critical");
+    expect(screen.getByTestId("mem-bar-worker")).toHaveAttribute("data-tone", "warning");
     unmount();
 
     // Metrics 503 stays graceful while runtime snapshot remains visible.

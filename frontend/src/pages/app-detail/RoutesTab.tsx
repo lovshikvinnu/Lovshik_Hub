@@ -1,16 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Info } from "lucide-react";
 import { routesApi } from "../../api/endpoints";
 import type { AppDetail, RouteItem } from "../../api/types";
+import { Banner } from "../../components/Banner";
+import { KeyValueTable } from "../../components/KeyValueTable";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { StateBadge } from "../../components/StateBadge";
-
-function formatTs(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
-}
+import { formatTimestamp } from "../../lib/format";
 
 async function findRouteForApp(appId: string): Promise<RouteItem | null> {
   let cursor: string | null = null;
@@ -76,78 +72,61 @@ export function RoutesTab({ app }: { app: AppDetail }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-info)] bg-subtle px-3.5 py-2.5 text-xs text-ink-secondary">
-        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-info)]" strokeWidth={1.75} />
-        <p>
-          Enabling ingress requires the application to be in{" "}
-          <span className="font-mono text-ink">running_healthy</span> state. Routes are managed via
-          Caddy with atomic validation and reload.
-        </p>
-      </div>
+      <Banner tone="info">
+        Enabling ingress requires the application to be in{" "}
+        <span className="font-mono text-ink">running_healthy</span> state. Routes are managed via
+        Caddy with atomic validation and reload.
+      </Banner>
 
       {routeQuery.error != null && <ProblemAlert error={routeQuery.error} />}
       {error != null && <ProblemAlert error={error} />}
       {savedNotice && (
-        <div
-          role="status"
-          className="rounded-md border border-hairline border-l-2 border-l-[var(--status-healthy)] bg-subtle px-3.5 py-2.5 text-xs text-ink"
-        >
+        <Banner tone="healthy" role="status" onDismiss={() => setSavedNotice(null)}>
           {savedNotice}
-        </div>
+        </Banner>
       )}
 
       {route && (
         <section className="ui-panel overflow-hidden text-xs">
           <div className="flex items-center justify-between border-b border-hairline bg-subtle px-4 py-2.5">
-            <h2 className="text-xs font-semibold text-ink">Current Route State</h2>
+            <h2 className="text-[13px] font-semibold text-ink">Current Route State</h2>
             <StateBadge value={route.sync_status} />
           </div>
-          <table className="w-full text-left text-xs">
-            <tbody className="divide-y divide-hairline">
-              <tr>
-                <th className="w-36 px-4 py-2.5 font-normal text-ink-muted">Hostname</th>
-                <td className="px-4 py-2.5 font-mono text-[11px] text-ink">{route.hostname}</td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Upstream</th>
-                <td className="px-4 py-2.5 font-mono text-[11px] text-ink-secondary tabular-nums">
-                  {route.upstream_host}:{route.internal_port}
-                </td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">TLS Mode</th>
-                <td className="px-4 py-2.5 font-mono text-[11px] text-ink-secondary">
-                  {route.tls_mode}
-                </td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Enabled</th>
-                <td className="px-4 py-2.5 text-ink">
-                  {route.enabled ? (
-                    <span className="text-[var(--status-healthy-text)]">Yes</span>
-                  ) : (
-                    <span className="text-ink-muted">No</span>
-                  )}
-                </td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Last Synced</th>
-                <td className="px-4 py-2.5 text-ink-secondary tabular-nums">
-                  {formatTs(route.last_synced_at)}
-                </td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Last Error</th>
-                <td className="px-4 py-2.5 text-[var(--status-critical-text)]">{route.last_error ?? "—"}</td>
-              </tr>
-            </tbody>
-          </table>
+          <KeyValueTable
+            labelWidthClass="w-36"
+            rows={[
+              { label: "Hostname", value: route.hostname, mono: true },
+              {
+                label: "Upstream",
+                value: `${route.upstream_host}:${route.internal_port}`,
+                mono: true,
+              },
+              { label: "TLS Mode", value: route.tls_mode, mono: true },
+              {
+                label: "Enabled",
+                value: route.enabled ? (
+                  <span className="text-[var(--status-healthy-text)]">Yes</span>
+                ) : (
+                  <span className="text-ink-muted">No</span>
+                ),
+              },
+              { label: "Last Synced", value: formatTimestamp(route.last_synced_at), mono: true },
+              {
+                label: "Last Error",
+                value: route.last_error ? (
+                  <span className="text-[var(--status-critical-text)]">{route.last_error}</span>
+                ) : (
+                  "—"
+                ),
+              },
+            ]}
+          />
         </section>
       )}
 
       <form onSubmit={(ev) => void handleSubmit(ev)} className="ui-panel overflow-hidden text-xs">
         <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-ink">Update Ingress Route</h2>
+          <h2 className="text-[13px] font-semibold text-ink">Update Ingress Route</h2>
         </div>
         <div className="space-y-4 p-4">
           <label className="flex items-center gap-2.5 text-ink">

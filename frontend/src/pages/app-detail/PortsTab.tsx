@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Network, ShieldAlert } from "lucide-react";
+import { Network } from "lucide-react";
 import { portsApi } from "../../api/endpoints";
 import type { AppDetail, DeclaredPortView, PortBindScope } from "../../api/types";
+import { Banner } from "../../components/Banner";
 import { EmptyState } from "../../components/EmptyState";
 import { Modal } from "../../components/Modal";
 import { ProblemAlert } from "../../components/ProblemAlert";
+import { SkeletonRows } from "../../components/Skeleton";
 
 const SCOPE_DEFAULTS: Record<PortBindScope, string> = {
   loopback: "127.0.0.1",
@@ -69,7 +71,6 @@ export function PortsTab({ app }: { app: AppDetail }) {
       setRevoking(null);
       await queryClient.invalidateQueries({ queryKey: ["ports", app.app_id] });
     } catch (err) {
-      setRevoking(null);
       setError(err);
     } finally {
       setSubmitting(false);
@@ -80,41 +81,39 @@ export function PortsTab({ app }: { app: AppDetail }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-info)] bg-subtle px-3.5 py-2.5 text-xs text-ink-secondary">
-        <ShieldAlert
-          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-info)]"
-          strokeWidth={1.75}
-        />
-        <p>
-          Host port publishing requires explicit Tier-2 approval. Changes take effect on the next
-          deploy or restart (no automatic redeploy).
-        </p>
-      </div>
+      <Banner tone="info">
+        Host port publishing requires explicit Tier-2 approval. Changes take effect on the next
+        deploy or restart (no automatic redeploy).
+      </Banner>
 
       {portsQuery.error != null && <ProblemAlert error={portsQuery.error} />}
-      {error != null && !editing && <ProblemAlert error={error} />}
+      {error != null && !editing && !revoking && <ProblemAlert error={error} />}
 
       {portsQuery.isLoading ? (
-        <div className="py-12 text-center text-xs text-ink-secondary">Loading declared ports…</div>
+        <div className="ui-panel overflow-hidden">
+          <SkeletonRows rows={3} columns={5} />
+        </div>
       ) : ports.length === 0 ? (
-        <EmptyState
-          icon={<Network className="h-5 w-5" strokeWidth={1.5} />}
-          title="No ports declared"
-          description="This application does not declare any runtime.ports entries in hub-app.yaml."
-        />
+        portsQuery.error != null ? null : (
+          <EmptyState
+            icon={<Network className="h-5 w-5" strokeWidth={1.5} aria-hidden="true" />}
+            title="No ports declared"
+            description="This application does not declare any runtime.ports entries in hub-app.yaml."
+          />
+        )
       ) : (
         <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-hairline bg-subtle">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <th className="ui-th">Port</th>
-                  <th className="ui-th">Service</th>
-                  <th className="ui-th">Container</th>
-                  <th className="ui-th">Requested</th>
-                  <th className="ui-th">Approved Binding</th>
-                  <th className="ui-th">Scope</th>
-                  <th className="ui-th text-right">Actions</th>
+                  <th scope="col" className="ui-th">Port</th>
+                  <th scope="col" className="ui-th">Service</th>
+                  <th scope="col" className="ui-th">Container</th>
+                  <th scope="col" className="ui-th">Requested</th>
+                  <th scope="col" className="ui-th">Approved Binding</th>
+                  <th scope="col" className="ui-th">Scope</th>
+                  <th scope="col" className="ui-th text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">
@@ -122,19 +121,19 @@ export function PortsTab({ app }: { app: AppDetail }) {
                   <tr key={p.port_name} className="hover:bg-subtle">
                     <td className="ui-td ui-mono-id text-ink">{p.port_name}</td>
                     <td className="ui-td ui-mono-id text-ink-secondary">{p.service}</td>
-                    <td className="ui-td ui-mono-id text-ink-secondary">
+                    <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
                       {p.container_port}/{p.protocol}
                     </td>
                     <td className="ui-td text-ink-secondary">
                       {p.host_expose_requested ? "Yes" : "No"}
                     </td>
-                    <td className="ui-td ui-mono-id text-[var(--status-healthy-text)]">
+                    <td className="ui-td ui-mono-id whitespace-nowrap text-[var(--status-healthy-text)]">
                       {p.approval ? `${p.approval.host_bind_ip}:${p.approval.host_port}` : "—"}
                     </td>
                     <td className="ui-td text-ink-secondary">
                       {p.approval ? p.approval.bind_scope : "—"}
                     </td>
-                    <td className="ui-td text-right">
+                    <td className="ui-td whitespace-nowrap text-right">
                       <div className="inline-flex items-center gap-2">
                         <button
                           type="button"
@@ -146,7 +145,10 @@ export function PortsTab({ app }: { app: AppDetail }) {
                         {p.approval && (
                           <button
                             type="button"
-                            onClick={() => setRevoking(p)}
+                            onClick={() => {
+                              setError(null);
+                              setRevoking(p);
+                            }}
                             className="ui-btn-danger py-1 text-[11px]"
                           >
                             Revoke
@@ -257,22 +259,25 @@ export function PortsTab({ app }: { app: AppDetail }) {
         onClose={() => setRevoking(null)}
         title={revoking ? `Revoke port ${revoking.port_name}?` : "Revoke port?"}
       >
-        <p className="text-xs leading-relaxed text-ink-secondary">
-          Revoking this approval prevents the host port from being published on the next deploy or
-          restart.
-        </p>
-        <div className="mt-5 flex justify-end gap-2 border-t border-hairline pt-3.5">
-          <button type="button" onClick={() => setRevoking(null)} className="ui-btn-secondary">
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => void handleRevoke()}
-            className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-50"
-          >
-            Confirm revoke
-          </button>
+        <div className="space-y-4 text-xs">
+          {error != null && <ProblemAlert error={error} />}
+          <p className="leading-relaxed text-ink-secondary">
+            Revoking this approval prevents the host port from being published on the next deploy or
+            restart.
+          </p>
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <button type="button" onClick={() => setRevoking(null)} className="ui-btn-secondary">
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleRevoke()}
+              className="ui-btn-danger-solid"
+            >
+              Confirm revoke
+            </button>
+          </div>
         </div>
       </Modal>
     </div>

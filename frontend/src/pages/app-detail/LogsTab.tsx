@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AlertTriangle,
   ArrowDown,
   Download,
   Pause,
@@ -12,6 +11,7 @@ import {
 import { HubProblemError } from "../../api/client";
 import { observabilityApi } from "../../api/endpoints";
 import type { AppDetail, LogEntry } from "../../api/types";
+import { Banner } from "../../components/Banner";
 import { ProblemAlert } from "../../components/ProblemAlert";
 
 const MAX_LOG_BUFFER = 5000;
@@ -349,16 +349,9 @@ export function LogsTab({ app }: { app: AppDetail }) {
   return (
     <div className="space-y-3">
       {streamNotice && (
-        <div
-          role="alert"
-          className="flex items-center gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle px-3.5 py-2 text-xs text-ink"
-        >
-          <AlertTriangle
-            className="h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]"
-            strokeWidth={1.75}
-          />
-          <span>{streamNotice}</span>
-        </div>
+        <Banner tone="warning" role="alert">
+          {streamNotice}
+        </Banner>
       )}
 
       {mode === "historical" && histQuery.error != null && (
@@ -375,7 +368,7 @@ export function LogsTab({ app }: { app: AppDetail }) {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-lg border border-hairline bg-canvas">
+      <div className="overflow-hidden rounded-lg border border-hairline bg-terminal">
         {/* Single-row hairline terminal toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
@@ -539,7 +532,7 @@ export function LogsTab({ app }: { app: AppDetail }) {
           <div
             ref={viewportRef}
             onScroll={handleViewportScroll}
-            className="h-[30rem] overflow-y-auto bg-canvas px-3 py-2 font-mono text-[12px] leading-5"
+            className="h-[30rem] overflow-y-auto bg-terminal px-3 py-2 font-mono text-[12px] leading-5"
           >
             {mode === "historical" && histQuery.isLoading ? (
               <div className="py-12 text-center text-xs text-ink-muted">Loading logs…</div>
@@ -567,7 +560,7 @@ export function LogsTab({ app }: { app: AppDetail }) {
                     {entry.stream}
                   </span>
                   {entry.truncated && (
-                    <span className="shrink-0 rounded border border-[rgba(234,179,8,0.28)] bg-[rgba(234,179,8,0.08)] px-1 text-[10px] leading-4 text-[var(--status-warning-text)]">
+                    <span className="shrink-0 rounded border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-1 text-[10px] leading-4 text-[var(--status-warning-text)]">
                       trunc
                     </span>
                   )}

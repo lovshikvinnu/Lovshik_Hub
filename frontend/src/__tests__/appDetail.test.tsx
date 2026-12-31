@@ -102,6 +102,19 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
       if (url === "/api/v1/apps/akira" && (!init?.method || init.method === "GET")) {
         return jsonResponse(APP_DETAIL);
       }
+      if (url === "/api/v1/apps/akira/runtime") {
+        return jsonResponse({
+          app_id: "akira",
+          desired_state: "running",
+          actual_state: "running_healthy",
+          deployment_id: null,
+          source_rev: null,
+          containers: [],
+        });
+      }
+      if (url === "/api/v1/apps/akira/metrics") {
+        return jsonResponse({ app_id: "akira", collected_at: "2026-12-28T01:00:00Z", containers: [], warnings: [] });
+      }
       if (url === "/api/v1/apps/akira/deploy" && init?.method === "POST") {
         return jsonResponse(
           { app_id: "akira", operation: "deploy", status: "queued", request_id: "r1", deployment_id: "dep-poll-1" },
@@ -480,7 +493,10 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
       reason: "Lower mem",
     });
 
-    await user.click(screen.getByRole("button", { name: /Version History/i }));
+    const historyBtn = screen.getByRole("button", { name: /Version History/i });
+    expect(historyBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(historyBtn);
+    expect(historyBtn).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText("Initial bump")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Reset Overrides" }));
@@ -564,7 +580,7 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
     expect(ssSetSpy).not.toHaveBeenCalled();
   });
 
-  it("renders 9 accessible tabs with aria-selected and supports Arrow/Home/End keyboard navigation", async () => {
+  it("renders 6 top-level workspace sections with aria-controls/tabpanel and Arrow/Home/End keyboard navigation", async () => {
     fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
@@ -583,10 +599,11 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
         });
       }
       if (url === "/api/v1/apps/akira/metrics") {
-        return jsonResponse({ containers: [], warnings: [] });
+        return jsonResponse({ app_id: "akira", collected_at: "2026-12-28T01:00:00Z", containers: [], warnings: [] });
       }
       if (url === "/api/v1/apps/akira/backup-hooks") {
         return jsonResponse({
+          app_id: "akira",
           strategy: "none",
           backup_volumes: [],
           pre_backup_hook: null,
@@ -609,9 +626,21 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
 
     const tablist = await screen.findByRole("tablist", { name: "Application sections" });
     const tabs = within(tablist).getAllByRole("tab");
-    expect(tabs).toHaveLength(9);
+    expect(tabs).toHaveLength(6);
+    expect(tabs.map((t) => t.textContent)).toEqual([
+      "Overview",
+      "Deployments",
+      "Configuration",
+      "Networking",
+      "Logs",
+      "Backups",
+    ]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-    expect(tabs[0]).toHaveTextContent("Overview");
+    expect(tabs[0]).toHaveAttribute("aria-controls", "workspace-panel-overview");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "workspace-panel-overview");
+
+    // Runtime is composed directly inside Overview (single mount, no separate Runtime tab).
+    expect(await screen.findByText("Live Runtime Snapshot")).toBeInTheDocument();
 
     tabs[0].focus();
     await user.keyboard("{ArrowRight}");
@@ -620,16 +649,98 @@ describe("AppDetailShellPage 7 Operational Tabs (M3-T4)", () => {
     expect(await screen.findByText("No deployments yet")).toBeInTheDocument();
 
     await user.keyboard("{End}");
-    expect(tabs[8]).toHaveAttribute("aria-selected", "true");
-    expect(tabs[8]).toHaveTextContent("Backups");
-    expect(tabs[8]).toHaveFocus();
+    expect(tabs[5]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[5]).toHaveTextContent("Backups");
+    expect(tabs[5]).toHaveFocus();
 
     await user.keyboard("{Home}");
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     expect(tabs[0]).toHaveFocus();
 
     await user.keyboard("{ArrowLeft}");
-    expect(tabs[8]).toHaveAttribute("aria-selected", "true");
-    expect(tabs[8]).toHaveFocus();
+    expect(tabs[5]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[5]).toHaveFocus();
+  });
+
+  it("preserves all 9 legacy ?tab= deep-link identifiers and sub-tab keyboard switching", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url === "/api/v1/apps/akira") return jsonResponse(APP_DETAIL);
+      if (url === "/api/v1/apps/akira/runtime") {
+        return jsonResponse({ app_id: "akira", desired_state: "running", actual_state: "running_healthy", deployment_id: null, source_rev: null, containers: [] });
+      }
+      if (url === "/api/v1/apps/akira/metrics") {
+        return jsonResponse({ app_id: "akira", collected_at: "2026-12-28T01:00:00Z", containers: [], warnings: [] });
+      }
+      if (url.startsWith("/api/v1/apps/akira/deployments?")) {
+        return jsonResponse({ items: [], pagination: { limit: 20, next_cursor: null, has_more: false } });
+      }
+      if (url === "/api/v1/apps/akira/overrides") {
+        return jsonResponse({
+          app_id: "akira", active_version: null, active_override: null, pending_redeploy: false, clamped_fields: [],
+          tier1_limits: { max_memory_mb: 1024, max_cpus: 2, deploy_health_timeout_max_s: 120, log_max_size_bytes: 52428800, log_max_file_max: 10 },
+          effective: {}, diff: [],
+        });
+      }
+      if (url === "/api/v1/apps/akira/secrets") {
+        return jsonResponse({
+          app_id: "akira", sops_configured: true, sops_available: true, age_key_ready: true, file_exists: false,
+          required_secrets: [], configured_keys: [], missing_required: [], extra_keys: [], last_modified_at: null, pending_redeploy: false, secrets: [],
+        });
+      }
+      if (url.startsWith("/api/v1/routes?")) {
+        return jsonResponse({ items: [], pagination: { limit: 200, next_cursor: null, has_more: false } });
+      }
+      if (url === "/api/v1/apps/akira/ports") return jsonResponse([]);
+      if (url.startsWith("/api/v1/apps/akira/logs")) {
+        return jsonResponse({ app_id: "akira", service: null, services: [], since: null, tail: 200, truncated: false, last_event_id: null, entries: [] });
+      }
+      if (url === "/api/v1/apps/akira/backup-hooks") {
+        return jsonResponse({ app_id: "akira", strategy: "none", backup_volumes: [], pre_backup_hook: null, active_approval: null, drift_detected: false, hook_validation_error: null });
+      }
+      if (url.startsWith("/api/v1/backups?")) {
+        return jsonResponse({ items: [], pagination: { limit: 20, next_cursor: null, has_more: false } });
+      }
+      if (url.startsWith("/api/v1/backups/restores?")) {
+        return jsonResponse({ items: [], pagination: { limit: 20, next_cursor: null, has_more: false } });
+      }
+      return jsonResponse({});
+    });
+
+    const cases: Array<[string, string, string]> = [
+      ["overview", "Overview", "Lifecycle Controls"],
+      ["runtime", "Overview", "Live Runtime Snapshot"],
+      ["deployments", "Deployments", "No deployments yet"],
+      ["overrides", "Configuration", "3-Tier Effective Diff"],
+      ["secrets", "Configuration", "Secret Key Status (Write-Only)"],
+      ["routes", "Networking", "Update Ingress Route"],
+      ["ports", "Networking", "No ports declared"],
+      ["logs", "Logs", "Historical"],
+      ["backups", "Backups", "Backup Volumes"],
+    ];
+
+    for (const [tabParam, sectionLabel, expectedText] of cases) {
+      const { unmount } = renderAppDetail(`/apps/akira?tab=${tabParam}`);
+      const mainTablist = await screen.findByRole("tablist", { name: "Application sections" });
+      expect(within(mainTablist).getByRole("tab", { name: sectionLabel })).toHaveAttribute("aria-selected", "true");
+      expect(await screen.findByText(expectedText)).toBeInTheDocument();
+      if (tabParam === "runtime") {
+        expect(document.getElementById("runtime")).toHaveFocus();
+      }
+      unmount();
+    }
+
+    // Sub-tab keyboard switching inside Configuration (Overrides -> Secrets)
+    const user = userEvent.setup();
+    renderAppDetail("/apps/akira?tab=overrides");
+    const cfgTabs = await screen.findByRole("tablist", { name: "Configuration sections" });
+    const ovrTab = within(cfgTabs).getByRole("tab", { name: "Overrides" });
+    const secTab = within(cfgTabs).getByRole("tab", { name: "Secrets" });
+    ovrTab.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(secTab).toHaveAttribute("aria-selected", "true");
+    expect(secTab).toHaveFocus();
+    expect(await screen.findByText("Secret Key Status (Write-Only)")).toBeInTheDocument();
   });
 });

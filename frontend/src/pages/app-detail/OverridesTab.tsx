@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import { HubProblemError } from "../../api/client";
 import { overridesApi } from "../../api/endpoints";
 import type { AppDetail, AppOverrideVersion, OverridePutRequest } from "../../api/types";
+import { Banner } from "../../components/Banner";
 import { CursorLoadMore } from "../../components/CursorLoadMore";
 import { Modal } from "../../components/Modal";
 import { ProblemAlert } from "../../components/ProblemAlert";
+import { SkeletonBar, SkeletonRows } from "../../components/Skeleton";
 import { StateBadge } from "../../components/StateBadge";
+import { formatTimestamp } from "../../lib/format";
 
 interface EnvRow {
   key: string;
@@ -18,12 +21,6 @@ function formatCell(val: unknown): string {
   if (val === undefined || val === null) return "—";
   if (typeof val === "object") return JSON.stringify(val);
   return String(val);
-}
-
-function formatTs(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
 export function OverridesTab({ app }: { app: AppDetail }) {
@@ -157,7 +154,6 @@ export function OverridesTab({ app }: { app: AppDetail }) {
       await queryClient.invalidateQueries({ queryKey: ["overrides", app.app_id] });
       await queryClient.invalidateQueries({ queryKey: ["overrides-history", app.app_id] });
     } catch (err) {
-      setResetOpen(false);
       setError(err);
     } finally {
       setSaving(false);
@@ -167,7 +163,14 @@ export function OverridesTab({ app }: { app: AppDetail }) {
   const isConflict = error instanceof HubProblemError && error.status === 409;
 
   if (query.isLoading) {
-    return <div className="py-12 text-center text-xs text-ink-secondary">Loading overrides…</div>;
+    return (
+      <div className="space-y-4" role="status" aria-label="Loading overrides">
+        <SkeletonBar className="h-14 w-full" />
+        <div className="ui-panel overflow-hidden">
+          <SkeletonRows rows={4} columns={5} />
+        </div>
+      </div>
+    );
   }
   if (query.error != null) {
     return <ProblemAlert error={query.error} />;
@@ -178,32 +181,23 @@ export function OverridesTab({ app }: { app: AppDetail }) {
   return (
     <div className="space-y-5 text-xs">
       {data.pending_redeploy && (
-        <div className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle px-3.5 py-2.5 text-ink">
-          <AlertTriangle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]"
-            strokeWidth={1.75}
-          />
-          <p className="text-ink-secondary">
-            Saved overrides differ from the last succeeded deployment. Deploy or restart to apply
-            them.
-          </p>
-        </div>
+        <Banner tone="warning">
+          Saved overrides differ from the last succeeded deployment. Deploy or restart to apply
+          them.
+        </Banner>
       )}
 
       {data.clamped_fields.length > 0 && (
-        <div className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle px-3.5 py-2.5 text-ink">
-          <AlertTriangle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]"
-            strokeWidth={1.75}
-          />
-          <p className="text-ink-secondary">
-            Some values are clamped downward by active Tier-1 limits:{" "}
-            <span className="font-mono text-[var(--status-warning-text)]">{data.clamped_fields.join(", ")}</span>.
-          </p>
-        </div>
+        <Banner tone="warning">
+          Some values are clamped downward by active Tier-1 limits:{" "}
+          <span className="font-mono text-[var(--status-warning-text)]">
+            {data.clamped_fields.join(", ")}
+          </span>
+          .
+        </Banner>
       )}
 
-      <div className="ui-panel grid divide-y divide-hairline overflow-hidden sm:grid-cols-3 sm:divide-x lg:grid-cols-5 lg:divide-y-0">
+      <div className="ui-panel grid gap-px overflow-hidden bg-hairline sm:grid-cols-3 lg:grid-cols-5">
         {[
           { label: "Active Version", value: data.active_version ? `v${data.active_version}` : "None" },
           { label: "Max Memory (MB)", value: data.tier1_limits.max_memory_mb },
@@ -211,7 +205,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
           { label: "Max Health Wait (s)", value: data.tier1_limits.deploy_health_timeout_max_s },
           { label: "Max Log File Count", value: data.tier1_limits.log_max_file_max },
         ].map((item) => (
-          <div key={item.label} className="px-3.5 py-2.5">
+          <div key={item.label} className="bg-surface px-3.5 py-2.5">
             <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-ink-muted">
               {item.label}
             </div>
@@ -224,18 +218,18 @@ export function OverridesTab({ app }: { app: AppDetail }) {
 
       <section className="ui-panel overflow-hidden">
         <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-ink">3-Tier Effective Diff</h2>
+          <h2 className="text-[13px] font-semibold text-ink">3-Tier Effective Diff</h2>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-hairline bg-surface">
               <tr>
-                <th className="ui-th">Field</th>
-                <th className="ui-th">Manifest (T3)</th>
-                <th className="ui-th">Override (T2)</th>
-                <th className="ui-th">Effective (T1)</th>
-                <th className="ui-th">Source</th>
-                <th className="ui-th">Clamped</th>
+                <th scope="col" className="ui-th">Field</th>
+                <th scope="col" className="ui-th">Manifest (T3)</th>
+                <th scope="col" className="ui-th">Override (T2)</th>
+                <th scope="col" className="ui-th">Effective (T1)</th>
+                <th scope="col" className="ui-th">Source</th>
+                <th scope="col" className="ui-th">Clamped</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
@@ -251,10 +245,10 @@ export function OverridesTab({ app }: { app: AppDetail }) {
                   <td className="ui-td ui-mono-id text-ink">
                     {formatCell(row.effective_value)}
                   </td>
-                  <td className="ui-td">
+                  <td className="ui-td whitespace-nowrap">
                     <StateBadge value={row.source} />
                   </td>
-                  <td className="ui-td">
+                  <td className="ui-td whitespace-nowrap">
                     {row.clamped ? <StateBadge value="clamped" /> : "—"}
                   </td>
                 </tr>
@@ -264,7 +258,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
         </div>
       </section>
 
-      {error != null && (
+      {!resetOpen && error != null && (
         <div className="space-y-2">
           <ProblemAlert error={error} />
           {isConflict && (
@@ -282,24 +276,24 @@ export function OverridesTab({ app }: { app: AppDetail }) {
         </div>
       )}
       {notice && (
-        <div
-          role="status"
-          className="rounded-md border border-hairline border-l-2 border-l-[var(--status-healthy)] bg-subtle px-3.5 py-2.5 text-ink"
-        >
+        <Banner tone="healthy" role="status" onDismiss={() => setNotice(null)}>
           {notice}
-        </div>
+        </Banner>
       )}
 
       <form onSubmit={(ev) => void handleSubmit(ev)} className="ui-panel overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-ink">Edit Sparse Overrides</h2>
+          <h2 className="text-[13px] font-semibold text-ink">Edit Sparse Overrides</h2>
           <button
             type="button"
             disabled={data.active_version === null || saving}
-            onClick={() => setResetOpen(true)}
+            onClick={() => {
+              setError(null);
+              setResetOpen(true);
+            }}
             className="ui-btn-danger py-1 text-[11px]"
           >
-            <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+            <RotateCcw className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
             Reset Overrides
           </button>
         </div>
@@ -390,7 +384,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
           </div>
 
           <div className="space-y-2 border-t border-hairline pt-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="font-medium text-ink">Non-secret env overrides</div>
                 <p className="text-[11px] text-ink-muted">
@@ -403,7 +397,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
                 onClick={() => setEnvRows((prev) => [...prev, { key: "", value: "" }])}
                 className="ui-btn-secondary py-1 text-[11px]"
               >
-                <Plus className="h-3 w-3" strokeWidth={2} />
+                <Plus className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
                 Add env var
               </button>
             </div>
@@ -441,7 +435,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
                   onClick={() => setEnvRows((prev) => prev.filter((_, i) => i !== idx))}
                   className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-[var(--status-critical-text)]"
                 >
-                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 </button>
               </div>
             ))}
@@ -473,6 +467,8 @@ export function OverridesTab({ app }: { app: AppDetail }) {
       <section className="ui-panel overflow-hidden">
         <button
           type="button"
+          aria-expanded={showHistory}
+          aria-controls="overrides-history-panel"
           onClick={() => setShowHistory((prev) => !prev)}
           className="flex w-full items-center justify-between bg-subtle px-4 py-2.5 text-left text-xs font-semibold text-ink transition-colors hover:bg-elevated"
         >
@@ -483,14 +479,14 @@ export function OverridesTab({ app }: { app: AppDetail }) {
         </button>
 
         {showHistory && (
-          <div className="border-t border-hairline">
+          <div id="overrides-history-panel" className="border-t border-hairline">
             {historyQuery.error != null && (
               <div className="p-4">
                 <ProblemAlert error={historyQuery.error} />
               </div>
             )}
             {historyQuery.isLoading ? (
-              <div className="py-6 text-center text-ink-secondary">Loading history…</div>
+              <SkeletonRows rows={3} columns={3} />
             ) : historyItems.length === 0 ? (
               <div className="py-6 text-center text-ink-muted">No override history yet.</div>
             ) : (
@@ -511,14 +507,15 @@ export function OverridesTab({ app }: { app: AppDetail }) {
                             <div className="text-ink-secondary">{item.reason}</div>
                             <div className="font-mono text-[11px] text-ink-muted tabular-nums">
                               changed: {item.changed_fields.join(", ") || "—"} ·{" "}
-                              {formatTs(item.created_at)}
+                              {formatTimestamp(item.created_at)}
                               {item.superseded_at
-                                ? ` · superseded ${formatTs(item.superseded_at)}`
+                                ? ` · superseded ${formatTimestamp(item.superseded_at)}`
                                 : " · active"}
                             </div>
                           </div>
                           <button
                             type="button"
+                            aria-expanded={expanded}
                             onClick={() => setExpandedHistoryId(expanded ? null : item.id)}
                             className="ui-btn-secondary py-1 text-[11px]"
                           >
@@ -554,6 +551,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
         title="Reset Overrides to Manifest Defaults"
       >
         <div className="space-y-4 text-xs">
+          {error != null && <ProblemAlert error={error} />}
           <p className="text-ink-secondary">
             This supersedes the active override version. History remains immutable.
           </p>
@@ -578,7 +576,7 @@ export function OverridesTab({ app }: { app: AppDetail }) {
               type="button"
               disabled={saving}
               onClick={() => void handleResetConfirm()}
-              className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-50"
+              className="ui-btn-danger-solid"
             >
               Confirm reset
             </button>

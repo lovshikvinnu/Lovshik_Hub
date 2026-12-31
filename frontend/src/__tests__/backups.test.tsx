@@ -1,7 +1,7 @@
 // Frontend unit tests for M5 BackupsPage, App Detail BackupsTab, SystemStatusPage, and HostTelemetryBar.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { backupsApi, observabilityApi } from "../api/endpoints";
@@ -431,6 +431,55 @@ describe("M5 Backups UI", () => {
     await waitFor(() => expect(backupsApi.revokeAppBackupHook).toHaveBeenCalledWith("akira", "appr-1"));
   });
 
+  it("BackupsTab resets restore flags on success/cancel and shows mutation errors inside modal", async () => {
+    vi.mocked(backupsApi.getAppBackupHooks).mockResolvedValue({
+      app_id: "akira",
+      backup_volumes: [{ volume: "akira_data", mount_path: "/data" }],
+      strategy: "volume_only",
+      pre_backup_hook: null,
+      hook_validation_error: null,
+      active_approval: null,
+      drift_detected: false,
+    });
+    vi.mocked(backupsApi.restoreBackup).mockRejectedValueOnce(new Error("Restore locked"));
+
+    renderWithClient(<BackupsTab app={SAMPLE_APP} />, "/apps/akira");
+    const liveBtns = await screen.findAllByRole("button", { name: "Live Restore" });
+    fireEvent.click(liveBtns[0]);
+    const stopBox = await screen.findByLabelText(/Stop app before restoring/i);
+    const skipBox = screen.getByLabelText(/Skip pre-restore safety backup/i);
+    fireEvent.click(stopBox);
+    fireEvent.click(skipBox);
+    expect(stopBox).toBeChecked();
+    expect(skipBox).toBeChecked();
+
+    // Cancel resets both flags back to false.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Live Restore" })[0]);
+    expect(await screen.findByLabelText(/Stop app before restoring/i)).not.toBeChecked();
+    expect(screen.getByLabelText(/Skip pre-restore safety backup/i)).not.toBeChecked();
+
+    // Error displays inside open modal dialog (not behind backdrop).
+    fireEvent.change(screen.getByLabelText(/Type exact Backup ID/i), { target: { value: L1_BACKUP.id } });
+    fireEvent.change(screen.getByLabelText(/Type exact App ID/i), { target: { value: "akira" } });
+    fireEvent.click(screen.getByLabelText(/Confirm overwriting/i));
+    fireEvent.change(screen.getByLabelText(/Reason \(required\)/i), { target: { value: "test err" } });
+    fireEvent.click(screen.getByRole("button", { name: "Execute Live Restore" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await screen.findByText("Restore locked")).toBeInTheDocument();
+    expect(dialog).toContainElement(screen.getByText("Restore locked"));
+
+    // Successful restore also resets both flags back to false for the next open.
+    fireEvent.click(screen.getByLabelText(/Stop app before restoring/i));
+    fireEvent.click(screen.getByLabelText(/Skip pre-restore safety backup/i));
+    vi.mocked(backupsApi.restoreBackup).mockResolvedValueOnce(STAGE_RESTORE);
+    fireEvent.click(screen.getByRole("button", { name: "Execute Live Restore" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    fireEvent.click(screen.getAllByRole("button", { name: "Live Restore" })[0]);
+    expect(await screen.findByLabelText(/Stop app before restoring/i)).not.toBeChecked();
+    expect(screen.getByLabelText(/Skip pre-restore safety backup/i)).not.toBeChecked();
+  });
+
   it("renders stale, failed, and healthy backup summaries in SystemStatusPage and HostTelemetryBar", async () => {
     const baseSys: SystemStatusResponse = {
       status: "healthy",
@@ -595,5 +644,258 @@ describe("M5 Backups UI", () => {
     await screen.findByText(/copied=2 skipped=1/);
     fireEvent.click(screen.getByRole("button", { name: "Sync Now" }));
     await waitFor(() => expect(backupsApi.syncOffsiteBackups).toHaveBeenCalledWith({}));
+  });
+
+  it("BackupsTab backup cursor pagination survives first-page background refetch, preserves next cursor, and stops at null", async () => {
+    vi.mocked(backupsApi.getAppBackupHooks).mockResolvedValue({
+      app_id: "akira",
+      backup_volumes: [{ volume: "akira_data", mount_path: "/data" }],
+      strategy: "volume_only",
+      pre_backup_hook: null,
+      hook_validation_error: null,
+      active_approval: null,
+      drift_detected: false,
+    });
+
+    const mkBackup = (id: string, snap: string, status: BackupResponse["status"] = "succeeded"): BackupResponse => ({
+      ...L2_BACKUP,
+      id,
+      restic_snapshot_id: snap,
+      status,
+    });
+
+    const b4Running = mkBackup("bkp-4", "444444444444", "running");
+    const b4Done = mkBackup("bkp-4", "444444444444", "succeeded");
+    const b5 = mkBackup("bkp-5", "555555555555");
+    const b3 = mkBackup("bkp-3", "333333333333");
+    const b2 = mkBackup("bkp-2", "222222222222");
+    const b1 = mkBackup("bkp-1", "111111111111");
+    const b0 = mkBackup("bkp-0", "000000000000");
+
+    vi.mocked(backupsApi.listBackups).mockImplementation(async (params) => {
+      if (params?.cursor === "b-c1") {
+        return {
+          items: [b2, b1],
+          pagination: { limit: 20, next_cursor: "b-c2", has_more: true },
+        };
+      }
+      if (params?.cursor === "b-c2") {
+        return {
+          items: [b0],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        };
+      }
+      return {
+        items: [b4Running, b3],
+        pagination: { limit: 20, next_cursor: "b-c1", has_more: true },
+      };
+    });
+    vi.mocked(backupsApi.listRestores).mockResolvedValue({
+      items: [STAGE_RESTORE],
+      pagination: { limit: 20, next_cursor: null, has_more: false },
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/apps/akira"]}>
+          <Routes>
+            <Route path="/apps/:appId" element={<BackupsTab app={SAMPLE_APP} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const backupsSection = (await screen.findByRole("heading", { name: "Application Backups" })).closest("section")!;
+    const restoresSection = screen.getByRole("heading", { name: "Application Restore Jobs" }).closest("section")!;
+
+    await within(backupsSection).findByText("444444444444");
+    expect(within(restoresSection).getByText("Showing all 1 loaded record.")).toBeInTheDocument();
+
+    // Load page 2 using initial next_cursor "b-c1".
+    fireEvent.click(within(backupsSection).getByRole("button", { name: "Load more (2 loaded)" }));
+    await within(backupsSection).findByText("111111111111");
+    expect(backupsApi.listBackups).toHaveBeenCalledWith({ app_id: "akira", cursor: "b-c1", limit: 20 });
+    expect(within(backupsSection).getByRole("button", { name: "Load more (4 loaded)" })).toBeInTheDocument();
+
+    // Background refetch of page 1 returns a new record (b5), updates b4 status, pushes b3 off page 1,
+    // overlaps with b2, AND returns a changed page-1 cursor.
+    vi.mocked(backupsApi.listBackups).mockImplementation(async (params) => {
+      if (params?.cursor === "b-c2") {
+        return {
+          items: [b0],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        };
+      }
+      if (!params?.cursor) {
+        return {
+          items: [b5, b4Done, b2],
+          pagination: { limit: 20, next_cursor: "b-c1-refetched", has_more: true },
+        };
+      }
+      throw new Error(`Unexpected cursor: ${String(params.cursor)}`);
+    });
+
+    await qc.invalidateQueries({ queryKey: ["app-backups", "akira"] });
+    await within(backupsSection).findByText("555555555555");
+
+    // Every previously loaded backup remains visible exactly once; b4 reflects fresh status.
+    for (const snap of ["555555555555", "444444444444", "333333333333", "222222222222", "111111111111"]) {
+      expect(within(backupsSection).getAllByText(snap)).toHaveLength(1);
+    }
+    const b4Row = within(backupsSection).getByText("444444444444").closest("tr")!;
+    expect(within(b4Row).getByText("succeeded")).toBeInTheDocument();
+
+    // Restore section stays completely unaffected.
+    expect(within(restoresSection).getByText("Showing all 1 loaded record.")).toBeInTheDocument();
+
+    // Next Load More must still use page 2's cursor "b-c2" (NOT "b-c1" or "b-c1-refetched").
+    fireEvent.click(within(backupsSection).getByRole("button", { name: "Load more (5 loaded)" }));
+    await within(backupsSection).findByText("000000000000");
+    expect(backupsApi.listBackups).toHaveBeenCalledWith({ app_id: "akira", cursor: "b-c2", limit: 20 });
+    expect(within(backupsSection).queryByRole("button", { name: /Load more/i })).not.toBeInTheDocument();
+    expect(within(backupsSection).getByText("Showing all 6 loaded records.")).toBeInTheDocument();
+
+    // Subsequent first-page background refetch with has_more:true must NOT resurrect Load More.
+    await qc.invalidateQueries({ queryKey: ["app-backups", "akira"] });
+    await waitFor(() =>
+      expect(within(backupsSection).getByText("Showing all 6 loaded records.")).toBeInTheDocument(),
+    );
+    expect(within(backupsSection).queryByRole("button", { name: /Load more/i })).not.toBeInTheDocument();
+  });
+
+  it("BackupsTab restore cursor pagination is independent from backups, survives refetch, and stops on null cursor", async () => {
+    vi.mocked(backupsApi.getAppBackupHooks).mockResolvedValue({
+      app_id: "akira",
+      backup_volumes: [{ volume: "akira_data", mount_path: "/data" }],
+      strategy: "volume_only",
+      pre_backup_hook: null,
+      hook_validation_error: null,
+      active_approval: null,
+      drift_detected: false,
+    });
+
+    const mkRestore = (id: string, reason: string): RestoreJobResponse => ({
+      ...STAGE_RESTORE,
+      id,
+      reason,
+      app_id: "akira",
+    });
+
+    const r5 = mkRestore("rst-5", "restore-five");
+    const r4 = mkRestore("rst-4", "restore-four");
+    const r3 = mkRestore("rst-3", "restore-three");
+    const r2 = mkRestore("rst-2", "restore-two");
+    const r1 = mkRestore("rst-1", "restore-one");
+
+    vi.mocked(backupsApi.listBackups).mockImplementation(async (params) => ({
+      items: [params?.app_id === "other" ? { ...L2_BACKUP, id: "bkp-other", app_id: "other", restic_snapshot_id: "aaaaaaaaaaaa" } : L2_BACKUP],
+      pagination: { limit: 20, next_cursor: null, has_more: false },
+    }));
+    vi.mocked(backupsApi.listRestores).mockImplementation(async (params) => {
+      if (params?.app_id === "other") {
+        return {
+          items: [mkRestore("rst-other", "other-app-restore")],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        };
+      }
+      if (params?.cursor === "r-c1") {
+        return {
+          items: [r2],
+          pagination: { limit: 20, next_cursor: "r-c2", has_more: true },
+        };
+      }
+      if (params?.cursor === "r-c2") {
+        // Defensive guard: next_cursor is null even if has_more mistakenly stays true.
+        return {
+          items: [r1],
+          pagination: { limit: 20, next_cursor: null, has_more: true },
+        };
+      }
+      return {
+        items: [r4, r3],
+        pagination: { limit: 20, next_cursor: "r-c1", has_more: true },
+      };
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/apps/akira"]}>
+          <Routes>
+            <Route path="/apps/:appId" element={<BackupsTab app={SAMPLE_APP} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const backupsSection = (await screen.findByRole("heading", { name: "Application Backups" })).closest("section")!;
+    const restoresSection = screen.getByRole("heading", { name: "Application Restore Jobs" }).closest("section")!;
+
+    await within(restoresSection).findByText("restore-four");
+    expect(within(backupsSection).getByText("Showing all 1 loaded record.")).toBeInTheDocument();
+
+    // Load restores page 2 using "r-c1".
+    fireEvent.click(within(restoresSection).getByRole("button", { name: "Load more (2 loaded)" }));
+    await within(restoresSection).findByText("restore-two");
+    expect(backupsApi.listRestores).toHaveBeenCalledWith({ app_id: "akira", cursor: "r-c1", limit: 20 });
+
+    // Background refetch of restores page 1 introduces r5, drops r3, overlaps r2, changes page-1 cursor.
+    vi.mocked(backupsApi.listRestores).mockImplementation(async (params) => {
+      if (params?.app_id === "other") {
+        return {
+          items: [mkRestore("rst-other", "other-app-restore")],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        };
+      }
+      if (params?.cursor === "r-c2") {
+        return {
+          items: [r1],
+          pagination: { limit: 20, next_cursor: null, has_more: true },
+        };
+      }
+      if (!params?.cursor) {
+        return {
+          items: [r5, r4, r2],
+          pagination: { limit: 20, next_cursor: "r-c1-new", has_more: true },
+        };
+      }
+      throw new Error(`Unexpected restore cursor: ${String(params.cursor)}`);
+    });
+
+    await qc.invalidateQueries({ queryKey: ["app-restores", "akira"] });
+    await within(restoresSection).findByText("restore-five");
+    for (const reason of ["restore-five", "restore-four", "restore-three", "restore-two"]) {
+      expect(within(restoresSection).getAllByText(reason)).toHaveLength(1);
+    }
+
+    // Next Load More uses "r-c2" and stops cleanly because next_cursor is null.
+    fireEvent.click(within(restoresSection).getByRole("button", { name: "Load more (4 loaded)" }));
+    await within(restoresSection).findByText("restore-one");
+    expect(backupsApi.listRestores).toHaveBeenCalledWith({ app_id: "akira", cursor: "r-c2", limit: 20 });
+    expect(within(restoresSection).queryByRole("button", { name: /Load more/i })).not.toBeInTheDocument();
+    expect(within(restoresSection).getByText("Showing all 5 loaded records.")).toBeInTheDocument();
+    expect(within(backupsSection).getByText("Showing all 1 loaded record.")).toBeInTheDocument();
+
+    // Another page-1 refetch with has_more:true still keeps pagination stopped.
+    await qc.invalidateQueries({ queryKey: ["app-restores", "akira"] });
+    await waitFor(() =>
+      expect(within(restoresSection).getByText("Showing all 5 loaded records.")).toBeInTheDocument(),
+    );
+    expect(within(restoresSection).queryByRole("button", { name: /Load more/i })).not.toBeInTheDocument();
+
+    // Switching apps without remounting does not leak akira's extra pages.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/apps/akira"]}>
+          <Routes>
+            <Route path="/apps/:appId" element={<BackupsTab app={{ ...SAMPLE_APP, app_id: "other", name: "Other" }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await within(restoresSection).findByText("other-app-restore");
+    expect(within(restoresSection).queryByText("restore-five")).not.toBeInTheDocument();
+    expect(within(restoresSection).getByText("Showing all 1 loaded record.")).toBeInTheDocument();
   });
 });
