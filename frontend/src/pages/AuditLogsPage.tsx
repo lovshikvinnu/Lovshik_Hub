@@ -3,16 +3,14 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, FileText } from "lucide-react";
 import { auditApi, type AuditFilters } from "../api/endpoints";
 import type { AuditEvent } from "../api/types";
+import { CopyButton } from "../components/CopyButton";
 import { CursorLoadMore } from "../components/CursorLoadMore";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
 import { ProblemAlert } from "../components/ProblemAlert";
+import { SkeletonRows } from "../components/Skeleton";
 import { StateBadge } from "../components/StateBadge";
-
-function formatTs(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
-}
+import { formatTimestamp } from "../lib/format";
 
 export function AuditLogsPage() {
   const [draft, setDraft] = useState<AuditFilters>({
@@ -118,30 +116,40 @@ export function AuditLogsPage() {
       {query.error != null && <ProblemAlert error={query.error} />}
 
       {query.isLoading ? (
-        <div className="py-12 text-center text-xs text-ink-secondary">Loading audit events…</div>
+        <div className="ui-panel overflow-hidden">
+          <div className="border-b border-hairline bg-surface px-4 py-2.5 text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+            Loading audit events
+          </div>
+          <SkeletonRows rows={4} columns={4} />
+        </div>
       ) : events.length === 0 ? (
-        <EmptyState
-          icon={<FileText className="h-5 w-5" strokeWidth={1.5} />}
-          title="No audit events found"
-          description="Try clearing or adjusting your exact-match filters."
-        />
+        query.error != null ? null : (
+          <EmptyState
+            icon={<FileText className="h-5 w-5" strokeWidth={1.5} aria-hidden="true" />}
+            title="No audit events found"
+            description="Try clearing or adjusting your exact-match filters."
+          />
+        )
       ) : (
         <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <th className="w-8 px-3 py-2.5" />
+                  <th className="w-8 px-3 py-2.5">
+                    <span className="sr-only">Expand</span>
+                  </th>
                   <th className="ui-th">Timestamp</th>
                   <th className="ui-th">Action</th>
-                  <th className="ui-th">Target</th>
-                  <th className="ui-th">Actor</th>
+                  <th className="ui-th hidden md:table-cell">Target</th>
+                  <th className="ui-th hidden md:table-cell">Actor</th>
                   <th className="ui-th">Outcome</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">
                 {events.map((event) => {
                   const isExpanded = expandedId === event.id;
+                  const panelId = `audit-details-${event.id}`;
                   return (
                     <Fragment key={event.id}>
                       <tr
@@ -151,24 +159,30 @@ export function AuditLogsPage() {
                         <td className="px-3 py-2.5 text-ink-muted">
                           <button
                             type="button"
+                            aria-expanded={isExpanded}
+                            aria-controls={panelId}
                             aria-label={isExpanded ? "Collapse details" : "Expand details"}
-                            className="rounded p-0.5 hover:bg-elevated hover:text-ink"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              setExpandedId(isExpanded ? null : event.id);
+                            }}
+                            className="rounded p-0.5 transition-colors hover:bg-elevated hover:text-ink"
                           >
                             {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                             ) : (
-                              <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                             )}
                           </button>
                         </td>
-                        <td className="ui-td text-ink-secondary tabular-nums">
-                          {formatTs(event.created_at)}
+                        <td className="ui-td whitespace-nowrap text-ink-secondary tabular-nums">
+                          {formatTimestamp(event.created_at)}
                         </td>
                         <td className="ui-td ui-mono-id text-ink">{event.action}</td>
-                        <td className="ui-td ui-mono-id text-ink-secondary">
+                        <td className="ui-td ui-mono-id hidden text-ink-secondary md:table-cell">
                           {event.target_type}:{event.target_id}
                         </td>
-                        <td className="ui-td text-ink-secondary">
+                        <td className="ui-td hidden text-ink-secondary md:table-cell">
                           {event.actor_type}
                           {event.actor_id ? (
                             <span className="font-mono text-ink-muted">
@@ -179,17 +193,32 @@ export function AuditLogsPage() {
                             ""
                           )}
                         </td>
-                        <td className="ui-td">
+                        <td className="ui-td whitespace-nowrap">
                           <StateBadge value={event.outcome} />
                         </td>
                       </tr>
                       {isExpanded && (
-                        <tr key={`${event.id}-details`} className="bg-canvas">
-                          <td colSpan={6} className="border-t border-hairline px-6 py-4">
-                            <div className="mb-2 flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-ink-muted tabular-nums">
-                              <span>Event ID: {event.id}</span>
-                              <span>Request ID: {event.request_id ?? "—"}</span>
-                              <span>Source IP: {event.source_ip ?? "—"}</span>
+                        <tr id={panelId} key={`${event.id}-details`} className="bg-canvas">
+                          <td colSpan={6} className="border-t border-hairline px-5 py-4">
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-ink-muted tabular-nums">
+                                <span>Event ID: {event.id}</span>
+                                <span>Request ID: {event.request_id ?? "—"}</span>
+                                <span>Source IP: {event.source_ip ?? "—"}</span>
+                                <span className="md:hidden">
+                                  Target: {event.target_type}:{event.target_id}
+                                </span>
+                                <span className="md:hidden">
+                                  Actor: {event.actor_type}
+                                  {event.actor_id ? ` (${event.actor_id.slice(0, 8)})` : ""}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <CopyButton value={event.id} label="Copy event ID" />
+                                {event.request_id && (
+                                  <CopyButton value={event.request_id} label="Copy request ID" />
+                                )}
+                              </div>
                             </div>
                             <pre className="overflow-x-auto rounded-md border border-hairline bg-surface p-3 font-mono text-[11px] leading-relaxed text-ink">
                               {JSON.stringify(event.details, null, 2)}
