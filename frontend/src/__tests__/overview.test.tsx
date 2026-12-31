@@ -238,4 +238,56 @@ describe("P3 OverviewPage (D2)", () => {
     expect(screen.getAllByText("telemetry unavailable")).toHaveLength(3);
     expect(screen.getByText("Audit down")).toBeInTheDocument();
   });
+
+  it("never reports misleading healthy backup state on invalid timestamp, fallback, or uninitialized repo", async () => {
+    // 1. Invalid timestamp renders warning-toned Unknown.
+    vi.mocked(backupsApi.getStatus).mockResolvedValueOnce({
+      ...BACKUP_STATUS,
+      last_succeeded_at: "not-a-date",
+    });
+    const { unmount } = renderOverview();
+    const unknownEl = await screen.findByText("Unknown");
+    expect(unknownEl).toHaveClass("text-[var(--status-warning-text)]");
+    expect(screen.getByText("invalid timestamp")).toBeInTheDocument();
+    unmount();
+
+    // 2. Backups API failure falling back to system.backups explicitly notes fallback provenance.
+    vi.mocked(backupsApi.getStatus).mockRejectedValueOnce(new Error("backups API down"));
+    vi.mocked(observabilityApi.getSystemStatus).mockResolvedValueOnce({
+      ...HEALTHY_SYS,
+      backups: {
+        last_succeeded_at: new Date(Date.now() - 3600 * 1000).toISOString(),
+        last_layer1_succeeded_at: null,
+        last_layer2_succeeded_at: null,
+        last_failed_at: null,
+        last_verified_at: null,
+        total_succeeded: 2,
+        failed_24h: 0,
+        scheduler_enabled: true,
+      },
+    });
+    const { unmount: unmount2 } = renderOverview();
+    expect(await screen.findByText("backups API failed · via system status")).toBeInTheDocument();
+    unmount2();
+
+    // 3. Uninitialized repo never shows healthy "within 48h window" even if timestamp is recent.
+    vi.mocked(backupsApi.getStatus).mockResolvedValueOnce({
+      ...BACKUP_STATUS,
+      repo_initialized: false,
+    });
+    const { unmount: unmount3 } = renderOverview();
+    expect(await screen.findByText("Uninitialized")).toBeInTheDocument();
+    expect(screen.queryByText("within 48h window")).not.toBeInTheDocument();
+    unmount3();
+
+    // 4. Slow backups API with system-status lacking backups stays in loading state (no flash).
+    vi.mocked(observabilityApi.getSystemStatus).mockResolvedValueOnce({
+      ...HEALTHY_SYS,
+      backups: null,
+    });
+    vi.mocked(backupsApi.getStatus).mockImplementationOnce(() => new Promise(() => {}));
+    renderOverview();
+    expect(await screen.findByText("checking status")).toBeInTheDocument();
+    expect(screen.queryByText("no snapshot data")).not.toBeInTheDocument();
+  });
 });

@@ -246,6 +246,34 @@ describe("M5 Backups UI", () => {
     ).toBeInTheDocument();
   });
 
+  it("resets prune dry_run back to true on cancel/reopen and displays mutation errors inside modal", async () => {
+    vi.mocked(backupsApi.restoreBackup).mockRejectedValueOnce(new Error("Restore conflict"));
+    renderWithClient(<BackupsPage />);
+
+    // Uncheck dry-run, cancel, reopen -> dry-run MUST be checked again.
+    fireEvent.click(await screen.findByRole("button", { name: "Retention / Prune" }));
+    const dryRun1 = await screen.findByLabelText(/Dry run only/i);
+    expect(dryRun1).toBeChecked();
+    fireEvent.click(dryRun1);
+    expect(dryRun1).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Retention / Prune" }));
+    const dryRun2 = await screen.findByLabelText(/Dry run only/i);
+    expect(dryRun2).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Mutation failure inside restore modal renders ProblemAlert inside dialog (not hidden behind scrim).
+    fireEvent.click(screen.getAllByRole("button", { name: "Drill" })[0]);
+    fireEvent.change(await screen.findByLabelText("Restore reason"), {
+      target: { value: "drill check" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start Drill" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await screen.findByText("Restore conflict")).toBeInTheDocument();
+    expect(dialog).toContainElement(screen.getByText("Restore conflict"));
+  });
+
   it("supports init modal, layer1/full triggers, check subset, prune dry_run/confirm, and never offers layer1 live restore", async () => {
     vi.mocked(backupsApi.getStatus).mockResolvedValue({ ...BASE_STATUS, repo_initialized: false });
     vi.mocked(backupsApi.initRepo).mockResolvedValue({
