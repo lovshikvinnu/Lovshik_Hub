@@ -364,6 +364,54 @@ describe("Lovshik Hub frontend M3-T3", () => {
     expect(opener).toHaveFocus();
   });
 
+  it("collapses and expands AppShell desktop sidebar in memory without writing extra localStorage keys", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url.startsWith("/api/v1/apps?")) {
+        return jsonResponse({
+          items: [],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/apps"]);
+    expect(await screen.findByText("No applications registered")).toBeInTheDocument();
+
+    const sidebar = screen.getByTestId("desktop-sidebar");
+    expect(sidebar).toHaveAttribute("data-collapsed", "false");
+
+    const collapseBtn = screen.getByRole("button", { name: "Collapse sidebar" });
+    await user.click(collapseBtn);
+
+    expect(sidebar).toHaveAttribute("data-collapsed", "true");
+    const expandBtn = screen.getByRole("button", { name: "Expand sidebar" });
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    // Navigation remains accessible by approved D4 labels and keeps original route URLs.
+    expect(screen.getByRole("link", { name: "Apps" })).toHaveAttribute("href", "/apps");
+    expect(screen.getByRole("link", { name: "Networking" })).toHaveAttribute("href", "/routes");
+    expect(screen.getByRole("link", { name: "Audit Trail" })).toHaveAttribute("href", "/audit-logs");
+    expect(screen.getByRole("link", { name: "System" })).toHaveAttribute("href", "/system");
+
+    // Collapsed theme cycle button strictly uses hub_theme.
+    const cycleBtn = screen.getByRole("button", { name: /Cycle theme/i });
+    await user.click(cycleBtn);
+    for (const [key] of lsSetSpy.mock.calls) {
+      expect(key).toBe(THEME_STORAGE_KEY);
+    }
+    expect(ssSetSpy).not.toHaveBeenCalled();
+
+    await user.click(expandBtn);
+    expect(sidebar).toHaveAttribute("data-collapsed", "false");
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
   it("supports theme switching on LoginPage using only hub_theme in localStorage", async () => {
     window.localStorage.clear();
     fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
