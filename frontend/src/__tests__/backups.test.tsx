@@ -229,7 +229,49 @@ describe("M5 Backups UI", () => {
     renderWithClient(<BackupsPage />);
     await screen.findByText(/Execution agent unreachable/i);
     expect(screen.getByText(/abcdef123456/)).toBeInTheDocument();
-    expect(screen.getByText(/Backup Layer 1/)).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Backup Layer 1/ })).toBeDisabled();
+    expect(screen.getAllByText(/Disabled while execution agent is unreachable/i).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("displays low disk warning and copy button on staged restore CLI command", async () => {
+    vi.mocked(backupsApi.getStatus).mockResolvedValue({
+      ...BASE_STATUS,
+      free_bytes_ok: false,
+      free_bytes: 512 * 1024 * 1024,
+    });
+    renderWithClient(<BackupsPage />);
+    expect(await screen.findByText(/512\.0 MiB \(low\)/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Copy offline restore CLI command/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("resets prune dry_run back to true on cancel/reopen and displays mutation errors inside modal", async () => {
+    vi.mocked(backupsApi.restoreBackup).mockRejectedValueOnce(new Error("Restore conflict"));
+    renderWithClient(<BackupsPage />);
+
+    // Uncheck dry-run, cancel, reopen -> dry-run MUST be checked again.
+    fireEvent.click(await screen.findByRole("button", { name: "Retention / Prune" }));
+    const dryRun1 = await screen.findByLabelText(/Dry run only/i);
+    expect(dryRun1).toBeChecked();
+    fireEvent.click(dryRun1);
+    expect(dryRun1).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Retention / Prune" }));
+    const dryRun2 = await screen.findByLabelText(/Dry run only/i);
+    expect(dryRun2).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Mutation failure inside restore modal renders ProblemAlert inside dialog (not hidden behind scrim).
+    fireEvent.click(screen.getAllByRole("button", { name: "Drill" })[0]);
+    fireEvent.change(await screen.findByLabelText("Restore reason"), {
+      target: { value: "drill check" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start Drill" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await screen.findByText("Restore conflict")).toBeInTheDocument();
+    expect(dialog).toContainElement(screen.getByText("Restore conflict"));
   });
 
   it("supports init modal, layer1/full triggers, check subset, prune dry_run/confirm, and never offers layer1 live restore", async () => {

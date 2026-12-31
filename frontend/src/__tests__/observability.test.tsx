@@ -570,4 +570,32 @@ describe("M4 Observability UI", () => {
     expect(screen.queryByText("msg-0")).not.toBeInTheDocument();
     expect(screen.getByText("msg-5019")).toBeInTheDocument();
   });
+
+  it("SystemStatusPage renders loading skeleton, Docker-unreachable banner, and partial host state", async () => {
+    let resolveFetch!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    const { unmount } = renderWithProviders(<SystemStatusPage />);
+    expect(screen.getByRole("status", { name: "Collecting telemetry" })).toBeInTheDocument();
+
+    act(() => {
+      resolveFetch(
+        jsonResponse({
+          ...HEALTHY_STATUS,
+          status: "degraded",
+          agent_reachable: true,
+          host: null,
+          docker: { ...HEALTHY_STATUS.docker, reachable: false },
+        }),
+      );
+    });
+    expect(await screen.findByText("Docker daemon unreachable")).toBeInTheDocument();
+    expect(screen.getByText("Disk telemetry unavailable.")).toBeInTheDocument();
+    expect(screen.getAllByText("Unavailable").length).toBeGreaterThanOrEqual(2);
+    unmount();
+  });
 });

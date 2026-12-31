@@ -1,25 +1,21 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, RefreshCw, ServerOff } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { observabilityApi } from "../api/endpoints";
+import { Banner } from "../components/Banner";
+import { KeyValueTable } from "../components/KeyValueTable";
+import { MetricBar, resolveThresholdTone } from "../components/MetricBar";
 import { PageHeader } from "../components/PageHeader";
 import { ProblemAlert } from "../components/ProblemAlert";
+import { Skeleton, SkeletonBar } from "../components/Skeleton";
 import { StateBadge } from "../components/StateBadge";
-
-function formatGiB(bytes: number): string {
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-}
-
-function formatUptime(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return "—";
-  const s = Math.max(0, Math.floor(seconds));
-  const days = Math.floor(s / 86400);
-  const hours = Math.floor((s % 86400) / 3600);
-  const mins = Math.floor((s % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m ${s % 60}s`;
-}
+import {
+  formatDate,
+  formatGiB,
+  formatTime,
+  formatTimestamp,
+  formatUptime,
+} from "../lib/format";
 
 export function SystemStatusPage() {
   const query = useQuery({
@@ -30,16 +26,14 @@ export function SystemStatusPage() {
   });
 
   const data = query.data;
-  const budgetPct =
-    data && data.memory_budget.allocatable_mb > 0
-      ? Math.min(
-          100,
-          (data.memory_budget.allocated_limits_mb / data.memory_budget.allocatable_mb) * 100,
-        )
-      : 0;
-  const budgetOver =
-    Boolean(data) &&
-    data!.memory_budget.allocated_limits_mb > data!.memory_budget.allocatable_mb;
+  const budgetAllocatable = data?.memory_budget.allocatable_mb ?? 0;
+  const budgetAllocated = data?.memory_budget.allocated_limits_mb ?? 0;
+  const budgetTone = resolveThresholdTone(
+    budgetAllocatable > 0 ? (budgetAllocated / budgetAllocatable) * 100 : 0,
+    85,
+    100,
+    "accent",
+  );
 
   return (
     <div className="space-y-5">
@@ -51,7 +45,7 @@ export function SystemStatusPage() {
             {data && <StateBadge value={data.status} />}
             {data && (
               <span className="font-mono text-[11px] text-ink-muted tabular-nums">
-                {new Date(data.collected_at).toLocaleTimeString()}
+                {formatTime(data.collected_at)}
               </span>
             )}
             <button
@@ -63,6 +57,7 @@ export function SystemStatusPage() {
               <RefreshCw
                 className={`h-3.5 w-3.5 ${query.isFetching ? "animate-spin" : ""}`}
                 strokeWidth={1.75}
+                aria-hidden="true"
               />
               Refresh
             </button>
@@ -71,44 +66,32 @@ export function SystemStatusPage() {
       />
 
       {query.error != null && <ProblemAlert error={query.error} />}
+
       {query.isLoading && (
-        <div className="py-12 text-center text-xs text-ink-secondary">Collecting telemetry…</div>
+        <div className="space-y-5" role="status" aria-label="Collecting telemetry">
+          <div className="ui-panel grid gap-px overflow-hidden bg-hairline sm:grid-cols-2 lg:grid-cols-4">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="space-y-2 bg-surface p-4">
+                <Skeleton className="h-3 w-16" />
+                <Skeleton className="h-6 w-24" />
+                <Skeleton className="h-3 w-32" />
+              </div>
+            ))}
+          </div>
+          <SkeletonBar className="h-24 w-full" />
+        </div>
       )}
 
       {data && !data.agent_reachable && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle px-3.5 py-3 text-xs text-ink"
-        >
-          <ServerOff
-            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-warning)]"
-            strokeWidth={1.75}
-          />
-          <div>
-            <div className="font-medium text-[var(--status-warning-text)]">Execution agent unreachable (degraded)</div>
-            <p className="mt-0.5 text-ink-secondary">
-              Execution agent is currently unreachable. Host and container telemetry are paused.
-            </p>
-          </div>
-        </div>
+        <Banner tone="warning" title="Execution agent unreachable (degraded)">
+          Execution agent is currently unreachable. Host and container telemetry are paused.
+        </Banner>
       )}
 
       {data && data.agent_reachable && !data.docker.reachable && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle px-3.5 py-3 text-xs text-ink"
-        >
-          <AlertTriangle
-            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-critical)]"
-            strokeWidth={1.75}
-          />
-          <div>
-            <div className="font-medium text-[var(--status-critical-text)]">Docker daemon unreachable</div>
-            <p className="mt-0.5 text-ink-secondary">
-              Container stats and log streaming are unavailable until Docker is reachable again.
-            </p>
-          </div>
-        </div>
+        <Banner tone="critical" title="Docker daemon unreachable">
+          Container stats and log streaming are unavailable until Docker is reachable again.
+        </Banner>
       )}
 
       {data && (
@@ -140,15 +123,15 @@ export function SystemStatusPage() {
                 Host RAM
               </div>
               <div className="mt-1.5 font-mono text-xl font-semibold text-ink tabular-nums">
-                {data.host ? formatGiB(data.host.memory.available_bytes) : "—"}
+                {data.host ? `${formatGiB(data.host.memory.available_bytes, 2)} GiB` : "—"}
               </div>
               <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
                 {data.host ? (
                   <>
-                    avail · {formatGiB(data.host.memory.used_bytes)} /{" "}
-                    {formatGiB(data.host.memory.total_bytes)} used
+                    avail · {formatGiB(data.host.memory.used_bytes, 2)} GiB /{" "}
+                    {formatGiB(data.host.memory.total_bytes, 2)} GiB used
                     {data.host.memory.swap_total_bytes > 0
-                      ? ` · swap ${formatGiB(data.host.memory.swap_used_bytes)}`
+                      ? ` · swap ${formatGiB(data.host.memory.swap_used_bytes, 2)} GiB`
                       : ""}
                   </>
                 ) : (
@@ -191,7 +174,7 @@ export function SystemStatusPage() {
           <section className="ui-panel p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-xs font-semibold text-ink">Memory Budget</h2>
+                <h2 className="text-[13px] font-semibold text-ink">Memory Budget</h2>
                 <p className="mt-0.5 text-[11px] text-ink-secondary tabular-nums">
                   Allocated container limits vs. allocatable host budget (after{" "}
                   {data.memory_budget.reserve_mb} MB reserve).
@@ -199,16 +182,12 @@ export function SystemStatusPage() {
               </div>
               <StateBadge value={data.memory_budget.mode} />
             </div>
-            <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-hairline">
-              <div
-                className={`h-full transition-all ${
-                  budgetOver
-                    ? "bg-[var(--status-critical)]"
-                    : budgetPct >= 85
-                      ? "bg-[var(--status-warning)]"
-                      : "bg-accent"
-                }`}
-                style={{ width: `${budgetPct}%` }}
+            <div className="mt-3">
+              <MetricBar
+                value={budgetAllocated}
+                max={budgetAllocatable > 0 ? budgetAllocatable : 1}
+                tone={budgetTone}
+                label="Memory budget allocation"
               />
             </div>
             <div className="mt-2.5 flex flex-wrap gap-x-6 gap-y-1 font-mono text-[11px] text-ink-secondary tabular-nums">
@@ -223,33 +202,31 @@ export function SystemStatusPage() {
           <div className="grid gap-4 lg:grid-cols-2">
             <section className="ui-panel overflow-hidden text-xs">
               <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-                <h2 className="text-xs font-semibold text-ink">Docker &amp; Cgroup Capabilities</h2>
+                <h2 className="text-[13px] font-semibold text-ink">Docker &amp; Cgroup Capabilities</h2>
               </div>
-              <table className="w-full text-left text-xs">
-                <tbody className="divide-y divide-hairline">
-                  <tr>
-                    <th className="w-36 px-4 py-2.5 font-normal text-ink-muted">Engine / API</th>
-                    <td className="px-4 py-2.5 font-mono text-[11px] text-ink tabular-nums">
-                      {data.docker.version ?? "—"} / {data.docker.api_version ?? "—"}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th className="px-4 py-2.5 font-normal text-ink-muted">Compose v2</th>
-                    <td className="px-4 py-2.5 font-mono text-[11px] text-ink tabular-nums">
-                      {data.docker.compose_available
-                        ? data.docker.compose_version ?? "available"
-                        : "unavailable"}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th className="px-4 py-2.5 font-normal text-ink-muted">Cgroup</th>
-                    <td className="px-4 py-2.5 font-mono text-[11px] text-ink tabular-nums">
-                      v{data.docker.cgroup_version ?? "?"} ({data.docker.cgroup_driver ?? "unknown"})
-                    </td>
-                  </tr>
-                  <tr>
-                    <th className="px-4 py-2.5 font-normal text-ink-muted">Guardrails</th>
-                    <td className="px-4 py-2.5">
+              <KeyValueTable
+                labelWidthClass="w-36"
+                rows={[
+                  {
+                    label: "Engine / API",
+                    value: `${data.docker.version ?? "—"} / ${data.docker.api_version ?? "—"}`,
+                    mono: true,
+                  },
+                  {
+                    label: "Compose v2",
+                    value: data.docker.compose_available
+                      ? data.docker.compose_version ?? "available"
+                      : "unavailable",
+                    mono: true,
+                  },
+                  {
+                    label: "Cgroup",
+                    value: `v${data.docker.cgroup_version ?? "?"} (${data.docker.cgroup_driver ?? "unknown"})`,
+                    mono: true,
+                  },
+                  {
+                    label: "Guardrails",
+                    value: (
                       <div className="flex flex-wrap gap-1.5">
                         {[
                           { label: "mem_limit", ok: data.docker.mem_limit_supported },
@@ -260,7 +237,7 @@ export function SystemStatusPage() {
                             key={cap.label}
                             className={`rounded border px-1.5 py-0.5 font-mono text-[11px] leading-none ${
                               cap.ok
-                                ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)]"
+                                ? "border-[var(--status-healthy-border)] bg-[var(--status-healthy-bg)] text-[var(--status-healthy-text)]"
                                 : "border-hairline bg-canvas text-ink-muted"
                             }`}
                           >
@@ -268,25 +245,25 @@ export function SystemStatusPage() {
                           </span>
                         ))}
                       </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+                    ),
+                  },
+                ]}
+              />
             </section>
 
             <section className="ui-panel overflow-hidden text-xs">
               <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-                <h2 className="text-xs font-semibold text-ink">Disk Mounts</h2>
+                <h2 className="text-[13px] font-semibold text-ink">Disk Mounts</h2>
               </div>
               {data.host && data.host.disks.length > 0 ? (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-b border-hairline">
+                    <thead className="border-b border-hairline bg-surface">
                       <tr>
-                        <th className="ui-th">Mount</th>
-                        <th className="ui-th">Used</th>
-                        <th className="ui-th">Available</th>
-                        <th className="ui-th text-right">Usage</th>
+                        <th scope="col" className="ui-th">Mount</th>
+                        <th scope="col" className="ui-th">Used</th>
+                        <th scope="col" className="ui-th">Available</th>
+                        <th scope="col" className="ui-th text-right">Usage</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-hairline font-mono text-[11px]">
@@ -301,10 +278,10 @@ export function SystemStatusPage() {
                             )}
                           </td>
                           <td className="px-4 py-2 text-ink-secondary tabular-nums">
-                            {formatGiB(d.used_bytes)}
+                            {formatGiB(d.used_bytes, 2)} GiB
                           </td>
                           <td className="px-4 py-2 text-ink-secondary tabular-nums">
-                            {formatGiB(d.available_bytes)}
+                            {formatGiB(d.available_bytes, 2)} GiB
                           </td>
                           <td
                             className={`px-4 py-2 text-right tabular-nums ${
@@ -331,7 +308,7 @@ export function SystemStatusPage() {
           {data.backups && (
             <section className="ui-panel overflow-hidden text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-2.5">
-                <h2 className="text-xs font-semibold text-ink">Backups Summary</h2>
+                <h2 className="text-[13px] font-semibold text-ink">Backups Summary</h2>
                 <div className="flex items-center gap-3">
                   <StateBadge
                     value={
@@ -346,47 +323,46 @@ export function SystemStatusPage() {
                   />
                   <Link
                     to="/backups"
-                    className="text-xs font-medium text-[var(--status-info-text)] transition-colors hover:text-ink"
+                    className="text-xs font-medium text-accent-text transition-colors hover:text-ink"
                   >
                     Manage backups →
                   </Link>
                 </div>
               </div>
-              <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
+              <div className="grid gap-px bg-hairline sm:grid-cols-2 lg:grid-cols-4">
+                <div className="bg-surface p-4">
                   <div className="text-[11px] text-ink-muted">Last Succeeded</div>
                   <div className="mt-1 font-mono text-[11px] text-ink tabular-nums">
                     {data.backups.last_succeeded_at
-                      ? new Date(data.backups.last_succeeded_at).toLocaleString()
+                      ? formatTimestamp(data.backups.last_succeeded_at)
                       : "Never"}
                   </div>
                 </div>
-                <div>
+                <div className="bg-surface p-4">
                   <div className="text-[11px] text-ink-muted">Layer 1 / Layer 2</div>
                   <div className="mt-1 font-mono text-[11px] text-ink tabular-nums">
-                    {data.backups.last_layer1_succeeded_at
-                      ? new Date(data.backups.last_layer1_succeeded_at).toLocaleDateString()
-                      : "—"}{" "}
-                    /{" "}
-                    {data.backups.last_layer2_succeeded_at
-                      ? new Date(data.backups.last_layer2_succeeded_at).toLocaleDateString()
-                      : "—"}
+                    {formatDate(data.backups.last_layer1_succeeded_at)} /{" "}
+                    {formatDate(data.backups.last_layer2_succeeded_at)}
                   </div>
                 </div>
-                <div>
+                <div className="bg-surface p-4">
                   <div className="text-[11px] text-ink-muted">Succeeded / Failed (24h)</div>
                   <div className="mt-1 font-mono text-[11px] text-ink tabular-nums">
                     {data.backups.total_succeeded} /{" "}
-                    <span className={data.backups.failed_24h > 0 ? "text-[var(--status-critical-text)]" : ""}>
+                    <span
+                      className={
+                        data.backups.failed_24h > 0 ? "text-[var(--status-critical-text)]" : ""
+                      }
+                    >
                       {data.backups.failed_24h}
                     </span>
                   </div>
                 </div>
-                <div>
+                <div className="bg-surface p-4">
                   <div className="text-[11px] text-ink-muted">Last Verified / Scheduler</div>
                   <div className="mt-1 font-mono text-[11px] text-ink tabular-nums">
                     {data.backups.last_verified_at
-                      ? new Date(data.backups.last_verified_at).toLocaleDateString()
+                      ? formatDate(data.backups.last_verified_at)
                       : "Never"}{" "}
                     · {data.backups.scheduler_enabled ? "enabled" : "disabled"}
                   </div>
@@ -397,7 +373,7 @@ export function SystemStatusPage() {
 
           <section className="ui-panel overflow-hidden text-xs">
             <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-              <h2 className="text-xs font-semibold text-ink">Active Warnings</h2>
+              <h2 className="text-[13px] font-semibold text-ink">Active Warnings</h2>
             </div>
             {data.warnings.length === 0 ? (
               <p className="px-4 py-4 text-xs text-ink-muted">No active warnings.</p>

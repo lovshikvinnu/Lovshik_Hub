@@ -9,6 +9,7 @@ import { AppsOverviewPage } from "./pages/AppsOverviewPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { BackupsPage } from "./pages/BackupsPage";
 import { LoginPage } from "./pages/LoginPage";
+import { OverviewPage } from "./pages/OverviewPage";
 import { RoutesPage } from "./pages/RoutesPage";
 import { SystemStatusPage } from "./pages/SystemStatusPage";
 
@@ -34,7 +35,7 @@ export function AppRoutes() {
           </RequireAuth>
         }
       >
-        <Route path="/" element={<Navigate to="/apps" replace />} />
+        <Route path="/" element={<OverviewPage />} />
         <Route path="/apps" element={<AppsOverviewPage />} />
         <Route path="/apps/:appId" element={<AppDetailShellPage />} />
         <Route path="/routes" element={<RoutesPage />} />

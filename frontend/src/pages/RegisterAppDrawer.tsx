@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from "react";
-import { Info } from "lucide-react";
+import { useMemo, useState, type FormEvent } from "react";
+import { HubProblemError } from "../api/client";
 import { appsApi } from "../api/endpoints";
 import type { AppDetail } from "../api/types";
+import { Banner } from "../components/Banner";
 import { Modal } from "../components/Modal";
 import { ProblemAlert } from "../components/ProblemAlert";
 
@@ -43,6 +44,25 @@ export function RegisterAppDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
+  const fieldIssues = useMemo(() => {
+    if (!(error instanceof HubProblemError) || !error.errors?.length) {
+      return { manifest: [] as string[], compose: [] as string[], hasOther: false };
+    }
+    const manifest: string[] = [];
+    const compose: string[] = [];
+    let hasOther = false;
+    for (const item of error.errors) {
+      if (item.field === "manifest_yaml" || item.field.startsWith("manifest")) {
+        manifest.push(item.issue);
+      } else if (item.field === "compose_yaml" || item.field.startsWith("compose")) {
+        compose.push(item.issue);
+      } else {
+        hasOther = true;
+      }
+    }
+    return { manifest, compose, hasOther };
+  }, [error]);
+
   async function handleSubmit(ev: FormEvent) {
     ev.preventDefault();
     setError(null);
@@ -71,16 +91,23 @@ export function RegisterAppDrawer({
       subtitle="Validate and register hub-app.yaml alongside compose.yaml."
       drawer
     >
-      <div className="mb-4 flex items-start gap-2.5 rounded-md border border-hairline border-l-2 border-l-[var(--status-info)] bg-subtle p-3 text-xs text-ink-secondary">
-        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-info)]" strokeWidth={1.75} />
-        <p className="leading-relaxed">
+      <div className="mb-4">
+        <Banner tone="info">
           Registration validates the manifest and Compose file statically. It never
           automatically builds, deploys, or exposes the application on ingress.
-        </p>
+        </Banner>
       </div>
 
       <form onSubmit={(ev) => void handleSubmit(ev)} className="space-y-4">
-        {error != null && <ProblemAlert error={error} />}
+        {error != null && (
+          <ProblemAlert
+            error={error}
+            hideFieldErrors={
+              !fieldIssues.hasOther &&
+              (fieldIssues.manifest.length > 0 || fieldIssues.compose.length > 0)
+            }
+          />
+        )}
 
         <div>
           <label htmlFor="reg-manifest" className="ui-label">
@@ -94,8 +121,15 @@ export function RegisterAppDrawer({
             onChange={(ev) => setManifestYaml(ev.target.value)}
             placeholder={MANIFEST_PLACEHOLDER}
             spellCheck={false}
+            aria-invalid={fieldIssues.manifest.length > 0}
+            aria-describedby={fieldIssues.manifest.length > 0 ? "reg-manifest-error" : undefined}
             className="ui-input p-3 font-mono text-xs leading-relaxed"
           />
+          {fieldIssues.manifest.length > 0 && (
+            <p id="reg-manifest-error" className="mt-1 text-[11px] text-[var(--status-critical-text)]">
+              {fieldIssues.manifest.join(" · ")}
+            </p>
+          )}
         </div>
 
         <div>
@@ -110,8 +144,15 @@ export function RegisterAppDrawer({
             onChange={(ev) => setComposeYaml(ev.target.value)}
             placeholder={COMPOSE_PLACEHOLDER}
             spellCheck={false}
+            aria-invalid={fieldIssues.compose.length > 0}
+            aria-describedby={fieldIssues.compose.length > 0 ? "reg-compose-error" : undefined}
             className="ui-input p-3 font-mono text-xs leading-relaxed"
           />
+          {fieldIssues.compose.length > 0 && (
+            <p id="reg-compose-error" className="mt-1 text-[11px] text-[var(--status-critical-text)]">
+              {fieldIssues.compose.join(" · ")}
+            </p>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-hairline pt-4">

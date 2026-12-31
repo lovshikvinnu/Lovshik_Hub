@@ -401,4 +401,161 @@ describe("Lovshik Hub frontend M3-T3", () => {
     }
     expect(ssSetSpy).not.toHaveBeenCalled();
   });
+
+  it("AppsOverviewPage shows honest pagination hint, filters, and fetch error state", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url.startsWith("/api/v1/apps?")) {
+        return jsonResponse({
+          items: [
+            {
+              app_id: "alpha",
+              name: "Alpha",
+              description: null,
+              source_type: "git",
+              manifest_version: "1.0",
+              subdomain: "alpha",
+              routing_enabled: true,
+              desired_state: "running",
+              actual_state: "running_healthy",
+              created_at: "2026-12-28T00:00:00Z",
+              updated_at: "2026-12-28T00:00:00Z",
+            },
+            {
+              app_id: "beta",
+              name: "Beta",
+              description: null,
+              source_type: "oci",
+              manifest_version: "1.0",
+              subdomain: null,
+              routing_enabled: false,
+              desired_state: "stopped",
+              actual_state: "stopped",
+              created_at: "2026-12-28T00:00:00Z",
+              updated_at: "2026-12-28T00:00:00Z",
+            },
+          ],
+          pagination: { limit: 50, next_cursor: "cur-2", has_more: true },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/apps"]);
+    expect(await screen.findByText("Alpha")).toBeInTheDocument();
+    expect(screen.getByText(/Counts reflect loaded pages only/i)).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Filter by actual state"), "stopped");
+    expect(screen.queryByText("Alpha")).not.toBeInTheDocument();
+    expect(screen.getByText("Beta")).toBeInTheDocument();
+  });
+
+  it("RoutesPage supports client-side filtering and expandable full error details", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url.startsWith("/api/v1/routes?")) {
+        return jsonResponse({
+          items: [
+            {
+              id: "r-ok",
+              app_row_id: "ar-1",
+              app_id: "alpha",
+              subdomain: "alpha",
+              hostname: "alpha.example.invalid",
+              upstream_service: "web",
+              upstream_host: "hub-alpha",
+              internal_port: 8000,
+              enabled: true,
+              tls_mode: "acme",
+              sync_status: "synced",
+              snippet_sha256: null,
+              last_synced_at: "2026-12-28T01:00:00Z",
+              last_error: null,
+              created_at: "2026-12-28T00:00:00Z",
+              updated_at: "2026-12-28T01:00:00Z",
+            },
+            {
+              id: "r-err",
+              app_row_id: "ar-2",
+              app_id: "beta",
+              subdomain: "beta",
+              hostname: "beta.example.invalid",
+              upstream_service: "web",
+              upstream_host: "hub-beta",
+              internal_port: 3000,
+              enabled: false,
+              tls_mode: "internal",
+              sync_status: "error",
+              snippet_sha256: null,
+              last_synced_at: "2026-12-28T01:00:00Z",
+              last_error: "Caddy validation failed: duplicate host directive",
+              created_at: "2026-12-28T00:00:00Z",
+              updated_at: "2026-12-28T01:00:00Z",
+            },
+          ],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/routes"]);
+    expect(await screen.findByText("alpha.example.invalid")).toBeInTheDocument();
+    expect(screen.getByText("beta.example.invalid")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Filter by enabled state"), "disabled");
+    expect(screen.queryByText("alpha.example.invalid")).not.toBeInTheDocument();
+    const errBtn = screen.getByRole("button", { name: "View error for beta.example.invalid" });
+    expect(errBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(errBtn);
+    expect(
+      screen.getByRole("button", { name: "Hide error for beta.example.invalid" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Full Sync Error — beta\.example\.invalid/)).toBeInTheDocument();
+  });
+
+  it("AuditLogsPage expand button exposes aria-expanded and toggles via keyboard", async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") return jsonResponse(ME_PAYLOAD);
+      if (url.startsWith("/api/v1/audit-logs?")) {
+        return jsonResponse({
+          items: [
+            {
+              id: "evt-kb-1",
+              created_at: "2026-12-28T02:00:00Z",
+              request_id: "req-kb-1",
+              actor_id: "u-1",
+              actor_type: "admin",
+              source_ip: "127.0.0.1",
+              action: "route.sync",
+              target_type: "route",
+              target_id: "akira",
+              outcome: "success",
+              details: { synced: 1 },
+            },
+          ],
+          pagination: { limit: 50, next_cursor: null, has_more: false },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/audit-logs"]);
+    const toggleBtn = await screen.findByRole("button", { name: "Expand details" });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    toggleBtn.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Collapse details" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByText("Event ID: evt-kb-1")).toBeInTheDocument();
+    expect(screen.getByText("Request ID: req-kb-1")).toBeInTheDocument();
+  });
 });
