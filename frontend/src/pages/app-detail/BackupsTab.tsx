@@ -1,23 +1,28 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
 import { backupsApi } from "../../api/endpoints";
-import type { AppDetail, BackupResponse } from "../../api/types";
+import type { AppDetail, BackupResponse, RestoreJobResponse } from "../../api/types";
+import { Banner } from "../../components/Banner";
+import { CopyButton } from "../../components/CopyButton";
+import { CursorLoadMore } from "../../components/CursorLoadMore";
 import { Modal } from "../../components/Modal";
 import { ProblemAlert } from "../../components/ProblemAlert";
+import { SkeletonRows } from "../../components/Skeleton";
 import { StateBadge } from "../../components/StateBadge";
-
-function formatBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined) return "—";
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${bytes} B`;
-}
+import { formatBytes, formatTimestamp } from "../../lib/format";
 
 export function BackupsTab({ app }: { app: AppDetail }) {
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [extraBackups, setExtraBackups] = useState<BackupResponse[]>([]);
+  const [backupsCursor, setBackupsCursor] = useState<string | null>(null);
+  const [loadingMoreBackups, setLoadingMoreBackups] = useState(false);
+
+  const [extraRestores, setExtraRestores] = useState<RestoreJobResponse[]>([]);
+  const [restoresCursor, setRestoresCursor] = useState<string | null>(null);
+  const [loadingMoreRestores, setLoadingMoreRestores] = useState(false);
 
   const [approveOpen, setApproveOpen] = useState(false);
   const [approveReason, setApproveReason] = useState("");
@@ -60,6 +65,15 @@ export function BackupsTab({ app }: { app: AppDetail }) {
       return active ? 3_000 : false;
     },
   });
+
+  function resetRestoreFlags() {
+    setRestoreReason("");
+    setConfirmBackupId("");
+    setConfirmAppId("");
+    setConfirmOverwrite(false);
+    setStopAppFirst(false);
+    setSkipSafetyBackup(false);
+  }
 
   function invalidate() {
     void queryClient.invalidateQueries({ queryKey: ["app-backup-hooks", app.app_id] });
@@ -128,10 +142,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
     },
     onSuccess: () => {
       setRestoreTarget(null);
-      setRestoreReason("");
-      setConfirmBackupId("");
-      setConfirmAppId("");
-      setConfirmOverwrite(false);
+      resetRestoreFlags();
       setActionError(null);
       setNotice(`Restore (${restoreMode}) queued for ${app.app_id}.`);
       invalidate();
@@ -139,9 +150,47 @@ export function BackupsTab({ app }: { app: AppDetail }) {
     onError: (err) => setActionError(err),
   });
 
+  async function loadMoreBackups() {
+    const cursor = backupsCursor ?? backupsQuery.data?.pagination?.next_cursor;
+    if (!cursor) return;
+    setLoadingMoreBackups(true);
+    try {
+      const page = await backupsApi.listBackups({ app_id: app.app_id, cursor, limit: 20 });
+      setExtraBackups((prev) => [...prev, ...page.items]);
+      setBackupsCursor(page.pagination.next_cursor);
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setLoadingMoreBackups(false);
+    }
+  }
+
+  async function loadMoreRestores() {
+    const cursor = restoresCursor ?? restoresQuery.data?.pagination?.next_cursor;
+    if (!cursor) return;
+    setLoadingMoreRestores(true);
+    try {
+      const page = await backupsApi.listRestores({ app_id: app.app_id, cursor, limit: 20 });
+      setExtraRestores((prev) => [...prev, ...page.items]);
+      setRestoresCursor(page.pagination.next_cursor);
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setLoadingMoreRestores(false);
+    }
+  }
+
   const hooksData = hooksQuery.data;
-  const backups = backupsQuery.data?.items ?? [];
-  const restores = restoresQuery.data?.items ?? [];
+  const backups = [...(backupsQuery.data?.items ?? []), ...extraBackups];
+  const hasMoreBackups =
+    backupsCursor !== null
+      ? Boolean(backupsCursor)
+      : Boolean(backupsQuery.data?.pagination?.has_more);
+  const restores = [...(restoresQuery.data?.items ?? []), ...extraRestores];
+  const hasMoreRestores =
+    restoresCursor !== null
+      ? Boolean(restoresCursor)
+      : Boolean(restoresQuery.data?.pagination?.has_more);
 
   const hookBlockedReason: string | null = !hooksData
     ? null
@@ -163,36 +212,26 @@ export function BackupsTab({ app }: { app: AppDetail }) {
       confirmOverwrite &&
       restoreReason.trim().length > 0);
 
+  const anyModalOpen = approveOpen || revokeOpen || restoreTarget !== null;
+
   return (
     <div className="space-y-5 text-xs">
-      {actionError != null && <ProblemAlert error={actionError} />}
+      {!anyModalOpen && actionError != null && <ProblemAlert error={actionError} />}
       {hooksQuery.error != null && <ProblemAlert error={hooksQuery.error} />}
       {notice && (
-        <div
-          role="status"
-          className="flex items-center justify-between rounded-md border border-hairline border-l-2 border-l-[var(--status-healthy)] bg-subtle px-3.5 py-2 text-ink"
-        >
-          <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-healthy)]" strokeWidth={2} />
-            {notice}
-          </span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="text-ink-muted transition-colors hover:text-ink"
-          >
-            Dismiss
-          </button>
-        </div>
+        <Banner tone="healthy" role="status" onDismiss={() => setNotice(null)}>
+          {notice}
+        </Banner>
       )}
 
       {/* Backup Volumes & Action */}
       <section className="ui-panel overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-ink">Backup Volumes</h2>
+          <h2 className="text-[13px] font-semibold text-ink">Backup Volumes</h2>
           <button
             type="button"
             disabled={Boolean(hookBlockedReason) || backupNowMutation.isPending}
+            title={hookBlockedReason ?? undefined}
             onClick={() => backupNowMutation.mutate()}
             className="ui-btn-primary py-1 text-[11px]"
           >
@@ -205,22 +244,24 @@ export function BackupsTab({ app }: { app: AppDetail }) {
           </div>
         )}
         {hooksData && hooksData.backup_volumes.length > 0 ? (
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline">
-              <tr>
-                <th className="ui-th">Volume</th>
-                <th className="ui-th">Mount Path</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-hairline font-mono text-[11px]">
-              {hooksData.backup_volumes.map((v) => (
-                <tr key={v.volume} className="hover:bg-subtle">
-                  <td className="px-4 py-2 text-ink">{v.volume}</td>
-                  <td className="px-4 py-2 text-ink-secondary">{v.mount_path}</td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-hairline bg-surface">
+                <tr>
+                  <th scope="col" className="ui-th">Volume</th>
+                  <th scope="col" className="ui-th">Mount Path</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-hairline font-mono text-[11px]">
+                {hooksData.backup_volumes.map((v) => (
+                  <tr key={v.volume} className="hover:bg-subtle">
+                    <td className="px-4 py-2 text-ink">{v.volume}</td>
+                    <td className="px-4 py-2 text-ink-secondary">{v.mount_path}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <p className="px-4 py-4 text-ink-muted">
             No persistent volumes marked with backup: true.
@@ -233,7 +274,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
         <section className="ui-panel overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-2.5">
             <div className="flex items-center gap-2">
-              <h2 className="text-xs font-semibold text-ink">Pre-Backup Hook Approval</h2>
+              <h2 className="text-[13px] font-semibold text-ink">Pre-Backup Hook Approval</h2>
               {hooksData.strategy && <StateBadge value={hooksData.strategy} />}
             </div>
             <div className="flex items-center gap-2">
@@ -241,7 +282,11 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                 (!hooksData.active_approval || hooksData.drift_detected) && (
                   <button
                     type="button"
-                    onClick={() => setApproveOpen(true)}
+                    onClick={() => {
+                      setActionError(null);
+                      setApproveReason("");
+                      setApproveOpen(true);
+                    }}
                     className="ui-btn-primary py-1 text-[11px]"
                   >
                     Approve Hook
@@ -250,7 +295,10 @@ export function BackupsTab({ app }: { app: AppDetail }) {
               {hooksData.active_approval && (
                 <button
                   type="button"
-                  onClick={() => setRevokeOpen(true)}
+                  onClick={() => {
+                    setActionError(null);
+                    setRevokeOpen(true);
+                  }}
                   className="ui-btn-danger py-1 text-[11px]"
                 >
                   Revoke Approval
@@ -261,34 +309,20 @@ export function BackupsTab({ app }: { app: AppDetail }) {
 
           <div className="space-y-3 p-4">
             {hooksData.hook_validation_error && (
-              <div className="flex items-start gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle p-3 text-[var(--status-critical-text)]">
-                <ShieldAlert
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-critical)]"
-                  strokeWidth={1.75}
-                />
-                <span>{hooksData.hook_validation_error}</span>
-              </div>
+              <Banner tone="critical">{hooksData.hook_validation_error}</Banner>
             )}
 
             {hooksData.drift_detected && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle p-3 text-[var(--status-warning-text)]"
-              >
-                <AlertTriangle
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]"
-                  strokeWidth={1.75}
-                />
-                <div className="min-w-0 space-y-1">
-                  <div className="font-semibold">Drift Detected</div>
-                  <div className="break-all font-mono text-[11px] text-ink-secondary">
+              <Banner tone="warning" title="Drift Detected">
+                <div className="space-y-1 font-mono text-[11px]">
+                  <div className="break-all">
                     Approved SHA: {hooksData.active_approval?.hook_spec_sha256 ?? "—"}
                   </div>
-                  <div className="break-all font-mono text-[11px] text-ink-secondary">
+                  <div className="break-all">
                     Manifest SHA: {hooksData.pre_backup_hook?.hook_spec_sha256 ?? "invalid"}
                   </div>
                 </div>
-              </div>
+              </Banner>
             )}
 
             {hooksData.pre_backup_hook ? (
@@ -303,14 +337,16 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                     <span className="text-ink">{hooksData.pre_backup_hook.timeout_s}s</span>
                   </span>
                   {hooksData.pre_backup_hook.allowlisted && (
-                    <span className="rounded border border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] px-1.5 py-0.5 font-sans text-[10px] leading-none text-[var(--status-healthy-text)]">
+                    <span className="rounded border border-[var(--status-healthy-border)] bg-[var(--status-healthy-bg)] px-1.5 py-0.5 font-sans text-[10px] leading-none text-[var(--status-healthy-text)]">
                       allowlisted
                     </span>
                   )}
                 </div>
                 <div>
                   <span className="text-ink-muted">executable: </span>
-                  <span className="text-[var(--status-info-text)]">{hooksData.pre_backup_hook.executable}</span>
+                  <span className="text-[var(--status-info-text)]">
+                    {hooksData.pre_backup_hook.executable}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-ink-muted">args:</span>
@@ -329,11 +365,18 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                     <span className="text-ink">{hooksData.pre_backup_hook.working_dir}</span>
                   </div>
                 )}
-                <div className="break-all">
-                  <span className="text-ink-muted">sha256: </span>
-                  <span className="text-ink-secondary">
-                    {hooksData.pre_backup_hook.hook_spec_sha256}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="break-all">
+                    <span className="text-ink-muted">sha256: </span>
+                    <span className="text-ink-secondary">
+                      {hooksData.pre_backup_hook.hook_spec_sha256}
+                    </span>
                   </span>
+                  <CopyButton
+                    value={hooksData.pre_backup_hook.hook_spec_sha256}
+                    label="Copy SHA"
+                    ariaLabel="Copy hook SHA-256"
+                  />
                 </div>
               </div>
             ) : (
@@ -348,130 +391,161 @@ export function BackupsTab({ app }: { app: AppDetail }) {
       {/* App Backups Table */}
       <section className="ui-panel overflow-hidden">
         <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-ink">Application Backups</h2>
+          <h2 className="text-[13px] font-semibold text-ink">Application Backups</h2>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-surface">
-              <tr>
-                <th className="ui-th">Created</th>
-                <th className="ui-th">Status</th>
-                <th className="ui-th">Snapshot</th>
-                <th className="ui-th">Size</th>
-                <th className="ui-th">Hook</th>
-                <th className="ui-th text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-hairline">
-              {backups.length === 0 ? (
+        {backupsQuery.error != null && (
+          <div className="p-4">
+            <ProblemAlert error={backupsQuery.error} />
+          </div>
+        )}
+        {backupsQuery.isLoading ? (
+          <SkeletonRows rows={3} columns={5} />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <td colSpan={6} className="px-4 py-6 text-center text-ink-muted">
-                    No backups yet for {app.app_id}.
-                  </td>
+                  <th scope="col" className="ui-th">Created</th>
+                  <th scope="col" className="ui-th">Status</th>
+                  <th scope="col" className="ui-th">Snapshot</th>
+                  <th scope="col" className="ui-th">Size</th>
+                  <th scope="col" className="ui-th">Hook</th>
+                  <th scope="col" className="ui-th text-right">Actions</th>
                 </tr>
-              ) : (
-                backups.map((b) => (
-                  <tr key={b.id} className="hover:bg-subtle">
-                    <td className="ui-td ui-mono-id text-ink-secondary">
-                      {new Date(b.created_at).toLocaleString()}
-                    </td>
-                    <td className="ui-td">
-                      <StateBadge value={b.status} />
-                    </td>
-                    <td className="ui-td ui-mono-id text-ink">
-                      {b.restic_snapshot_id ? b.restic_snapshot_id.slice(0, 12) : "—"}
-                    </td>
-                    <td className="ui-td ui-mono-id text-ink-secondary">
-                      {formatBytes(b.size_bytes)}
-                    </td>
-                    <td className="ui-td ui-mono-id text-ink-secondary">
-                      {b.hook_executed ? `exit ${b.hook_exit_code ?? "?"}` : "—"}
-                    </td>
-                    <td className="ui-td text-right">
-                      {b.status === "succeeded" ? (
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRestoreTarget(b);
-                              setRestoreMode("drill");
-                              setRestoreReason("");
-                            }}
-                            className="ui-btn-secondary py-1 text-[11px]"
-                          >
-                            Drill
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRestoreTarget(b);
-                              setRestoreMode("live");
-                              setRestoreReason("");
-                              setConfirmBackupId("");
-                              setConfirmAppId("");
-                              setConfirmOverwrite(false);
-                              setStopAppFirst(false);
-                              setSkipSafetyBackup(false);
-                            }}
-                            className="ui-btn-danger py-1 text-[11px]"
-                          >
-                            Live Restore
-                          </button>
-                        </div>
-                      ) : (
-                        "—"
-                      )}
+              </thead>
+              <tbody className="divide-y divide-hairline">
+                {backups.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-6 text-center text-ink-muted">
+                      No backups yet for {app.app_id}.
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  backups.map((b) => (
+                    <tr key={b.id} className="hover:bg-subtle">
+                      <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
+                        {formatTimestamp(b.created_at)}
+                      </td>
+                      <td className="ui-td whitespace-nowrap">
+                        <StateBadge value={b.status} />
+                      </td>
+                      <td className="ui-td ui-mono-id text-ink">
+                        {b.restic_snapshot_id ? b.restic_snapshot_id.slice(0, 12) : "—"}
+                      </td>
+                      <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
+                        {formatBytes(b.size_bytes)}
+                      </td>
+                      <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
+                        {b.hook_executed ? `exit ${b.hook_exit_code ?? "?"}` : "—"}
+                      </td>
+                      <td className="ui-td whitespace-nowrap text-right">
+                        {b.status === "succeeded" ? (
+                          <div className="inline-flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionError(null);
+                                resetRestoreFlags();
+                                setRestoreTarget(b);
+                                setRestoreMode("drill");
+                              }}
+                              className="ui-btn-secondary py-1 text-[11px]"
+                            >
+                              Drill
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionError(null);
+                                resetRestoreFlags();
+                                setRestoreTarget(b);
+                                setRestoreMode("live");
+                              }}
+                              className="ui-btn-danger py-1 text-[11px]"
+                            >
+                              Live Restore
+                            </button>
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="border-t border-hairline">
+          <CursorLoadMore
+            hasMore={hasMoreBackups}
+            loading={loadingMoreBackups}
+            onLoadMore={() => void loadMoreBackups()}
+            loadedCount={backups.length}
+          />
         </div>
       </section>
 
       {/* App Restores */}
       <section className="ui-panel overflow-hidden">
         <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-ink">Application Restore Jobs</h2>
+          <h2 className="text-[13px] font-semibold text-ink">Application Restore Jobs</h2>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-hairline bg-surface">
-              <tr>
-                <th className="ui-th">Created</th>
-                <th className="ui-th">Mode</th>
-                <th className="ui-th">Backup</th>
-                <th className="ui-th">Status</th>
-                <th className="ui-th">Reason</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-hairline">
-              {restores.length === 0 ? (
+        {restoresQuery.error != null && (
+          <div className="p-4">
+            <ProblemAlert error={restoresQuery.error} />
+          </div>
+        )}
+        {restoresQuery.isLoading ? (
+          <SkeletonRows rows={3} columns={4} />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-ink-muted">
-                    No restore jobs yet.
-                  </td>
+                  <th scope="col" className="ui-th">Created</th>
+                  <th scope="col" className="ui-th">Mode</th>
+                  <th scope="col" className="ui-th">Backup</th>
+                  <th scope="col" className="ui-th">Status</th>
+                  <th scope="col" className="ui-th">Reason</th>
                 </tr>
-              ) : (
-                restores.map((r) => (
-                  <tr key={r.id} className="hover:bg-subtle">
-                    <td className="ui-td ui-mono-id text-ink-secondary">
-                      {new Date(r.created_at).toLocaleString()}
+              </thead>
+              <tbody className="divide-y divide-hairline">
+                {restores.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-6 text-center text-ink-muted">
+                      No restore jobs yet.
                     </td>
-                    <td className="ui-td">
-                      <StateBadge value={r.mode} />
-                    </td>
-                    <td className="ui-td ui-mono-id text-ink">{r.backup_id.slice(0, 8)}</td>
-                    <td className="ui-td">
-                      <StateBadge value={r.status} />
-                    </td>
-                    <td className="ui-td text-ink-secondary">{r.reason}</td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  restores.map((r) => (
+                    <tr key={r.id} className="hover:bg-subtle">
+                      <td className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary">
+                        {formatTimestamp(r.created_at)}
+                      </td>
+                      <td className="ui-td whitespace-nowrap">
+                        <StateBadge value={r.mode} />
+                      </td>
+                      <td className="ui-td ui-mono-id text-ink">{r.backup_id.slice(0, 8)}</td>
+                      <td className="ui-td whitespace-nowrap">
+                        <StateBadge value={r.status} />
+                      </td>
+                      <td className="ui-td text-ink-secondary">{r.reason}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="border-t border-hairline">
+          <CursorLoadMore
+            hasMore={hasMoreRestores}
+            loading={loadingMoreRestores}
+            onLoadMore={() => void loadMoreRestores()}
+            loadedCount={restores.length}
+          />
         </div>
       </section>
 
@@ -483,6 +557,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
         onClose={() => setApproveOpen(false)}
       >
         <div className="space-y-4 text-xs">
+          {actionError != null && <ProblemAlert error={actionError} />}
           <div className="break-all rounded-md border border-hairline bg-canvas p-2.5 font-mono text-[11px] text-ink">
             {hooksData?.pre_backup_hook?.hook_spec_sha256}
           </div>
@@ -522,6 +597,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
         onClose={() => setRevokeOpen(false)}
       >
         <div className="space-y-4 text-xs text-ink-secondary">
+          {actionError != null && <ProblemAlert error={actionError} />}
           <p>
             Revoking pauses future Layer 2 backups for{" "}
             <strong className="font-medium text-ink">{app.app_id}</strong> until re-approved.
@@ -534,7 +610,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
               type="button"
               disabled={revokeMutation.isPending}
               onClick={() => revokeMutation.mutate()}
-              className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-50"
+              className="ui-btn-danger-solid"
             >
               Confirm Revoke
             </button>
@@ -546,10 +622,14 @@ export function BackupsTab({ app }: { app: AppDetail }) {
       <Modal
         open={restoreTarget !== null}
         title={restoreMode === "live" ? "Confirm Live Layer 2 Restore" : "Run Restore Drill"}
-        onClose={() => setRestoreTarget(null)}
+        onClose={() => {
+          setRestoreTarget(null);
+          resetRestoreFlags();
+        }}
       >
         {restoreTarget && (
           <div className="space-y-4 text-xs">
+            {actionError != null && <ProblemAlert error={actionError} />}
             {restoreMode === "live" && (
               <div className="space-y-3 rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-canvas p-3 text-ink-secondary">
                 <label className="block">
@@ -608,7 +688,10 @@ export function BackupsTab({ app }: { app: AppDetail }) {
             <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
               <button
                 type="button"
-                onClick={() => setRestoreTarget(null)}
+                onClick={() => {
+                  setRestoreTarget(null);
+                  resetRestoreFlags();
+                }}
                 className="ui-btn-secondary"
               >
                 Cancel
@@ -619,11 +702,7 @@ export function BackupsTab({ app }: { app: AppDetail }) {
                   restoreMutation.isPending || !restoreReason.trim() || !liveConfirmValid
                 }
                 onClick={() => restoreMutation.mutate()}
-                className={
-                  restoreMode === "live"
-                    ? "inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:opacity-40"
-                    : "ui-btn-primary"
-                }
+                className={restoreMode === "live" ? "ui-btn-danger-solid" : "ui-btn-primary"}
               >
                 {restoreMode === "live" ? "Execute Live Restore" : "Start Drill"}
               </button>
