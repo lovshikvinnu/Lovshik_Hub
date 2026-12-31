@@ -21,26 +21,53 @@ const ATTENTION_PRIORITY: Record<string, number> = {
 function getBackupFreshnessLabel(
   lastSucceededAt: string | null | undefined,
   failed24h: number,
+  options?: {
+    repoInitialized?: boolean;
+    passwordCustodyOk?: boolean;
+    agentReachable?: boolean;
+    fromFallback?: boolean;
+  },
 ): { label: string; sub: string; state: "healthy" | "warning" | "critical" | "unknown" } {
+  const fallbackSuffix = options?.fromFallback ? " · via system status" : "";
   if (failed24h > 0) {
     return {
       label: `${failed24h} failed`,
-      sub: "in last 24h",
+      sub: `in last 24h${fallbackSuffix}`,
       state: "critical",
     };
   }
+  if (options?.repoInitialized === false) {
+    return { label: "Uninitialized", sub: `local repo not initialized${fallbackSuffix}`, state: "warning" };
+  }
+  if (options?.passwordCustodyOk === false) {
+    return { label: "Custody error", sub: `check 0600 key custody${fallbackSuffix}`, state: "critical" };
+  }
   if (!lastSucceededAt) {
-    return { label: "Never", sub: "no completed snapshots", state: "warning" };
+    return { label: "Never", sub: `no completed snapshots${fallbackSuffix}`, state: "warning" };
   }
   const ts = new Date(lastSucceededAt).getTime();
   if (Number.isNaN(ts)) {
-    return { label: "Unknown", sub: "invalid timestamp", state: "unknown" };
+    return { label: "Unknown", sub: `invalid timestamp${fallbackSuffix}`, state: "unknown" };
   }
   const ageHours = Math.max(0, Math.floor((Date.now() - ts) / (60 * 60 * 1000)));
   if (Date.now() - ts > STALE_BACKUP_MS) {
     return {
       label: ageHours >= 48 ? `${Math.floor(ageHours / 24)}d ago` : `${ageHours}h ago`,
-      sub: "stale (>48h)",
+      sub: `stale (>48h)${fallbackSuffix}`,
+      state: "warning",
+    };
+  }
+  if (options?.agentReachable === false) {
+    return {
+      label: ageHours >= 24 ? `${Math.floor(ageHours / 24)}d ago` : ageHours === 0 ? "<1h ago" : `${ageHours}h ago`,
+      sub: `last snapshot · agent offline${fallbackSuffix}`,
+      state: "warning",
+    };
+  }
+  if (options?.fromFallback) {
+    return {
+      label: ageHours >= 24 ? `${Math.floor(ageHours / 24)}d ago` : ageHours === 0 ? "<1h ago" : `${ageHours}h ago`,
+      sub: "backups API failed · via system status",
       state: "warning",
     };
   }
@@ -96,10 +123,19 @@ export function OverviewPage() {
     return { total: apps.length, healthy, attention };
   }, [apps]);
 
+  const usingBackupFallback = Boolean(backupsQuery.error != null && !backupsQuery.data && status?.backups);
   const backupSummary = backupsQuery.data ?? status?.backups ?? null;
   const backupFreshness = backupSummary
-    ? getBackupFreshnessLabel(backupSummary.last_succeeded_at, backupSummary.failed_24h)
+    ? getBackupFreshnessLabel(backupSummary.last_succeeded_at, backupSummary.failed_24h, {
+        repoInitialized: backupsQuery.data?.repo_initialized,
+        passwordCustodyOk: backupsQuery.data?.password_custody_ok,
+        agentReachable: backupsQuery.data?.agent_reachable ?? status?.agent_reachable,
+        fromFallback: usingBackupFallback,
+      })
     : null;
+  const backupCellLoading =
+    !backupSummary && (backupsQuery.isLoading || statusQuery.isLoading);
+  const statusIsStale = Boolean(status && statusQuery.error != null);
 
   const warnings = status?.warnings ?? [];
   const hasCriticalWarning = warnings.some((w) => w.severity === "critical");
@@ -189,7 +225,7 @@ export function OverviewPage() {
           )}
           <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
             {status?.agent_reachable && status.host
-              ? `${status.host.cpu_count} cores`
+              ? `${status.host.cpu_count} cores${statusIsStale ? " · cached" : ""}`
               : status && !status.agent_reachable
                 ? "agent offline"
                 : statusQuery.error != null
@@ -213,7 +249,7 @@ export function OverviewPage() {
           )}
           <div className="mt-1 text-[11px] text-ink-muted">
             {status?.agent_reachable && status.host
-              ? "GiB available / total"
+              ? `GiB available / total${statusIsStale ? " · cached" : ""}`
               : status && !status.agent_reachable
                 ? "agent offline"
                 : statusQuery.error != null
@@ -237,7 +273,7 @@ export function OverviewPage() {
           )}
           <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
             {status?.agent_reachable
-              ? `running / total · ${status.containers_summary.unhealthy} unhealthy`
+              ? `running / total · ${status.containers_summary.unhealthy} unhealthy${statusIsStale ? " · cached" : ""}`
               : status && !status.agent_reachable
                 ? "agent offline"
                 : statusQuery.error != null
@@ -250,14 +286,14 @@ export function OverviewPage() {
           <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
             Backups
           </div>
-          {backupsQuery.isLoading && statusQuery.isLoading ? (
+          {backupCellLoading ? (
             <Skeleton className="mt-2 h-6 w-20" />
           ) : backupFreshness ? (
             <div
               className={`mt-1.5 font-mono text-xl font-semibold leading-6 tracking-[-0.02em] tabular-nums ${
                 backupFreshness.state === "critical"
                   ? "text-[var(--status-critical-text)]"
-                  : backupFreshness.state === "warning"
+                  : backupFreshness.state === "warning" || backupFreshness.state === "unknown"
                     ? "text-[var(--status-warning-text)]"
                     : "text-ink"
               }`}
@@ -268,11 +304,13 @@ export function OverviewPage() {
             <div className="mt-1.5 font-mono text-xl font-semibold leading-6 text-ink">—</div>
           )}
           <div className="mt-1 text-[11px] text-ink-muted">
-            {backupFreshness
-              ? backupFreshness.sub
-              : backupsQuery.error != null
-                ? "backup status unavailable"
-                : "no snapshot data"}
+            {backupCellLoading
+              ? "checking status"
+              : backupFreshness
+                ? backupFreshness.sub
+                : backupsQuery.error != null
+                  ? "backup status unavailable"
+                  : "no snapshot data"}
           </div>
         </Link>
       </section>
@@ -330,7 +368,7 @@ export function OverviewPage() {
                 </span>
                 {appsHasMore && (
                   <span className="text-[var(--status-warning-text)]">
-                    First 50 loaded only
+                    {appCounts.total} loaded only
                   </span>
                 )}
               </div>
@@ -344,9 +382,9 @@ export function OverviewPage() {
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-hairline bg-surface">
                       <tr>
-                        <th className="ui-th">Application</th>
-                        <th className="ui-th">Actual</th>
-                        <th className="ui-th text-right">Details</th>
+                        <th scope="col" className="ui-th">Application</th>
+                        <th scope="col" className="ui-th">Actual</th>
+                        <th scope="col" className="ui-th text-right">Details</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-hairline">
