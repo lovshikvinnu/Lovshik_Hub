@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { backupsApi } from "../../api/endpoints";
 import type { AppDetail, BackupResponse, RestoreJobResponse } from "../../api/types";
@@ -11,18 +11,51 @@ import { SkeletonRows } from "../../components/Skeleton";
 import { StateBadge } from "../../components/StateBadge";
 import { formatBytes, formatTimestamp } from "../../lib/format";
 
+type ExtraPageState<T> = {
+  appId: string;
+  items: T[];
+  hasLoadedMore: boolean;
+  hasMore: boolean;
+  nextCursor: string | null;
+};
+
+function createEmptyExtraState<T>(appId: string): ExtraPageState<T> {
+  return { appId, items: [], hasLoadedMore: false, hasMore: false, nextCursor: null };
+}
+
+function mergeUniqueById<T extends { id: string }>(primary: T[], secondary: T[]): T[] {
+  const seen = new Set<string>();
+  const merged: T[] = [];
+  for (const item of primary) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  for (const item of secondary) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
 export function BackupsTab({ app }: { app: AppDetail }) {
   const queryClient = useQueryClient();
+  const appIdRef = useRef(app.app_id);
+  appIdRef.current = app.app_id;
+
   const [actionError, setActionError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [extraBackups, setExtraBackups] = useState<BackupResponse[]>([]);
-  const [backupsCursor, setBackupsCursor] = useState<string | null>(null);
-  const [loadingMoreBackups, setLoadingMoreBackups] = useState(false);
+  const [backupsExtra, setBackupsExtra] = useState<ExtraPageState<BackupResponse>>(() =>
+    createEmptyExtraState(app.app_id),
+  );
+  const [loadingMoreBackupsAppId, setLoadingMoreBackupsAppId] = useState<string | null>(null);
 
-  const [extraRestores, setExtraRestores] = useState<RestoreJobResponse[]>([]);
-  const [restoresCursor, setRestoresCursor] = useState<string | null>(null);
-  const [loadingMoreRestores, setLoadingMoreRestores] = useState(false);
+  const [restoresExtra, setRestoresExtra] = useState<ExtraPageState<RestoreJobResponse>>(() =>
+    createEmptyExtraState(app.app_id),
+  );
+  const [loadingMoreRestoresAppId, setLoadingMoreRestoresAppId] = useState<string | null>(null);
 
   const [approveOpen, setApproveOpen] = useState(false);
   const [approveReason, setApproveReason] = useState("");
@@ -150,47 +183,103 @@ export function BackupsTab({ app }: { app: AppDetail }) {
     onError: (err) => setActionError(err),
   });
 
+  const activeBackupsExtra =
+    backupsExtra.appId === app.app_id
+      ? backupsExtra
+      : createEmptyExtraState<BackupResponse>(app.app_id);
+  const activeRestoresExtra =
+    restoresExtra.appId === app.app_id
+      ? restoresExtra
+      : createEmptyExtraState<RestoreJobResponse>(app.app_id);
+
+  const firstPageBackups = backupsQuery.data?.items ?? [];
+  const backups = activeBackupsExtra.hasLoadedMore
+    ? mergeUniqueById(firstPageBackups, activeBackupsExtra.items)
+    : firstPageBackups;
+  const backupsNextCursor = activeBackupsExtra.hasLoadedMore
+    ? activeBackupsExtra.nextCursor
+    : (backupsQuery.data?.pagination?.next_cursor ?? null);
+  const hasMoreBackups = activeBackupsExtra.hasLoadedMore
+    ? activeBackupsExtra.hasMore && Boolean(activeBackupsExtra.nextCursor)
+    : Boolean(
+        backupsQuery.data?.pagination?.has_more && backupsQuery.data?.pagination?.next_cursor,
+      );
+
+  const firstPageRestores = restoresQuery.data?.items ?? [];
+  const restores = activeRestoresExtra.hasLoadedMore
+    ? mergeUniqueById(firstPageRestores, activeRestoresExtra.items)
+    : firstPageRestores;
+  const restoresNextCursor = activeRestoresExtra.hasLoadedMore
+    ? activeRestoresExtra.nextCursor
+    : (restoresQuery.data?.pagination?.next_cursor ?? null);
+  const hasMoreRestores = activeRestoresExtra.hasLoadedMore
+    ? activeRestoresExtra.hasMore && Boolean(activeRestoresExtra.nextCursor)
+    : Boolean(
+        restoresQuery.data?.pagination?.has_more && restoresQuery.data?.pagination?.next_cursor,
+      );
+
+  const loadingMoreBackups = loadingMoreBackupsAppId === app.app_id;
+  const loadingMoreRestores = loadingMoreRestoresAppId === app.app_id;
+
   async function loadMoreBackups() {
-    const cursor = backupsCursor ?? backupsQuery.data?.pagination?.next_cursor;
-    if (!cursor) return;
-    setLoadingMoreBackups(true);
+    if (loadingMoreBackups) return;
+    if (!hasMoreBackups || !backupsNextCursor) return;
+    const requestAppId = app.app_id;
+    const cursor = backupsNextCursor;
+    const seedItems = firstPageBackups;
+    setLoadingMoreBackupsAppId(requestAppId);
     try {
-      const page = await backupsApi.listBackups({ app_id: app.app_id, cursor, limit: 20 });
-      setExtraBackups((prev) => [...prev, ...page.items]);
-      setBackupsCursor(page.pagination.next_cursor);
+      const page = await backupsApi.listBackups({ app_id: requestAppId, cursor, limit: 20 });
+      if (appIdRef.current !== requestAppId) return;
+      const nextCursor = page.pagination.next_cursor;
+      const hasMore = Boolean(page.pagination.has_more && nextCursor);
+      setBackupsExtra((prev) => {
+        const base = prev.appId === requestAppId ? prev.items : [];
+        return {
+          appId: requestAppId,
+          items: mergeUniqueById(seedItems, [...base, ...page.items]),
+          hasLoadedMore: true,
+          hasMore,
+          nextCursor,
+        };
+      });
     } catch (err) {
-      setActionError(err);
+      if (appIdRef.current === requestAppId) setActionError(err);
     } finally {
-      setLoadingMoreBackups(false);
+      setLoadingMoreBackupsAppId((prev) => (prev === requestAppId ? null : prev));
     }
   }
 
   async function loadMoreRestores() {
-    const cursor = restoresCursor ?? restoresQuery.data?.pagination?.next_cursor;
-    if (!cursor) return;
-    setLoadingMoreRestores(true);
+    if (loadingMoreRestores) return;
+    if (!hasMoreRestores || !restoresNextCursor) return;
+    const requestAppId = app.app_id;
+    const cursor = restoresNextCursor;
+    const seedItems = firstPageRestores;
+    setLoadingMoreRestoresAppId(requestAppId);
     try {
-      const page = await backupsApi.listRestores({ app_id: app.app_id, cursor, limit: 20 });
-      setExtraRestores((prev) => [...prev, ...page.items]);
-      setRestoresCursor(page.pagination.next_cursor);
+      const page = await backupsApi.listRestores({ app_id: requestAppId, cursor, limit: 20 });
+      if (appIdRef.current !== requestAppId) return;
+      const nextCursor = page.pagination.next_cursor;
+      const hasMore = Boolean(page.pagination.has_more && nextCursor);
+      setRestoresExtra((prev) => {
+        const base = prev.appId === requestAppId ? prev.items : [];
+        return {
+          appId: requestAppId,
+          items: mergeUniqueById(seedItems, [...base, ...page.items]),
+          hasLoadedMore: true,
+          hasMore,
+          nextCursor,
+        };
+      });
     } catch (err) {
-      setActionError(err);
+      if (appIdRef.current === requestAppId) setActionError(err);
     } finally {
-      setLoadingMoreRestores(false);
+      setLoadingMoreRestoresAppId((prev) => (prev === requestAppId ? null : prev));
     }
   }
 
   const hooksData = hooksQuery.data;
-  const backups = [...(backupsQuery.data?.items ?? []), ...extraBackups];
-  const hasMoreBackups =
-    backupsCursor !== null
-      ? Boolean(backupsCursor)
-      : Boolean(backupsQuery.data?.pagination?.has_more);
-  const restores = [...(restoresQuery.data?.items ?? []), ...extraRestores];
-  const hasMoreRestores =
-    restoresCursor !== null
-      ? Boolean(restoresCursor)
-      : Boolean(restoresQuery.data?.pagination?.has_more);
 
   const hookBlockedReason: string | null = !hooksData
     ? null
