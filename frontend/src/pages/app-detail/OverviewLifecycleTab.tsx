@@ -1,25 +1,26 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Play, RotateCw, Square, Trash2, UploadCloud } from "lucide-react";
 import { appsApi, deploymentsApi } from "../../api/endpoints";
 import type { AppDetail } from "../../api/types";
+import { Banner } from "../../components/Banner";
+import { CopyButton } from "../../components/CopyButton";
+import { KeyValueTable } from "../../components/KeyValueTable";
 import { Modal } from "../../components/Modal";
 import { ProblemAlert } from "../../components/ProblemAlert";
-
-function formatTs(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
-}
+import { formatTimestamp } from "../../lib/format";
 
 export function OverviewLifecycleTab({
   app,
   isDeploymentActive,
   onDeploymentStarted,
+  runtimeSlot,
 }: {
   app: AppDetail;
   isDeploymentActive: boolean;
   onDeploymentStarted: (deploymentId: string) => void;
+  runtimeSlot?: ReactNode;
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -118,65 +119,59 @@ export function OverviewLifecycleTab({
     <div className="space-y-5">
       {error != null && <ProblemAlert error={error} />}
       {notice && (
-        <div
-          role="status"
-          className="rounded-md border border-hairline border-l-2 border-l-[var(--status-healthy)] bg-subtle px-3.5 py-2.5 text-xs text-ink"
-        >
+        <Banner tone="healthy" role="status" onDismiss={() => setNotice(null)}>
           {notice}
-        </div>
+        </Banner>
       )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="ui-panel overflow-hidden text-xs">
           <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-            <h2 className="text-xs font-semibold text-ink">Application Metadata</h2>
+            <h2 className="text-[13px] font-semibold text-ink">Application Metadata</h2>
           </div>
-          <table className="w-full text-left text-xs">
-            <tbody className="divide-y divide-hairline">
-              <tr>
-                <th className="w-36 px-4 py-2.5 font-normal text-ink-muted">Source URL</th>
-                <td className="break-all px-4 py-2.5 font-mono text-[11px] text-ink">
-                  {app.source_url}
-                </td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Source Ref</th>
-                <td className="px-4 py-2.5 font-mono text-[11px] text-ink">{app.source_ref}</td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Ingress Subdomain</th>
-                <td className="px-4 py-2.5 font-mono text-[11px] text-ink">
-                  {app.subdomain ?? "Not set"}{" "}
-                  <span className="font-sans text-ink-muted">
-                    ({app.routing_enabled ? "enabled" : "disabled"})
+          <KeyValueTable
+            labelWidthClass="w-36"
+            rows={[
+              {
+                label: "Source URL",
+                value: (
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <span className="min-w-0 break-all font-mono text-[11px] text-ink">
+                      {app.source_url}
+                    </span>
+                    <CopyButton value={app.source_url} label="Copy" ariaLabel="Copy source URL" />
+                  </div>
+                ),
+              },
+              { label: "Source Ref", value: app.source_ref, mono: true },
+              {
+                label: "Ingress Subdomain",
+                value: (
+                  <span className="font-mono text-[11px] text-ink">
+                    {app.subdomain ?? "Not set"}{" "}
+                    <span className="font-sans text-ink-muted">
+                      ({app.routing_enabled ? "enabled" : "disabled"})
+                    </span>
                   </span>
-                </td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Created</th>
-                <td className="px-4 py-2.5 text-ink-secondary tabular-nums">
-                  {formatTs(app.created_at)}
-                </td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Updated</th>
-                <td className="px-4 py-2.5 text-ink-secondary tabular-nums">
-                  {formatTs(app.updated_at)}
-                </td>
-              </tr>
-              <tr>
-                <th className="px-4 py-2.5 font-normal text-ink-muted">Description</th>
-                <td className="px-4 py-2.5 text-ink-secondary">
-                  {app.description ?? "No description provided."}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                ),
+              },
+              { label: "Created", value: formatTimestamp(app.created_at), mono: true },
+              { label: "Updated", value: formatTimestamp(app.updated_at), mono: true },
+              {
+                label: "Description",
+                value: (
+                  <span className="text-ink-secondary">
+                    {app.description ?? "No description provided."}
+                  </span>
+                ),
+              },
+            ]}
+          />
         </section>
 
         <section className="ui-panel flex flex-col overflow-hidden text-xs">
           <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-            <h2 className="text-xs font-semibold text-ink">Lifecycle Controls</h2>
+            <h2 className="text-[13px] font-semibold text-ink">Lifecycle Controls</h2>
           </div>
           <div className="flex flex-1 flex-col justify-between gap-4 p-4">
             <div className="space-y-4">
@@ -217,7 +212,7 @@ export function OverviewLifecycleTab({
                 }
                 className="ui-btn-primary"
               >
-                <UploadCloud className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <UploadCloud className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 Deploy
               </button>
 
@@ -227,7 +222,7 @@ export function OverviewLifecycleTab({
                 onClick={() => void runLifecycle("Start", () => deploymentsApi.start(app.app_id))}
                 className="ui-btn-secondary"
               >
-                <Play className="h-3.5 w-3.5 text-[var(--status-healthy)]" strokeWidth={1.75} />
+                <Play className="h-3.5 w-3.5 text-[var(--status-healthy)]" strokeWidth={1.75} aria-hidden="true" />
                 Start
               </button>
 
@@ -237,7 +232,7 @@ export function OverviewLifecycleTab({
                 onClick={() => setStopOpen(true)}
                 className="ui-btn-secondary"
               >
-                <Square className="h-3.5 w-3.5 text-[var(--status-warning)]" strokeWidth={1.75} />
+                <Square className="h-3.5 w-3.5 text-[var(--status-warning)]" strokeWidth={1.75} aria-hidden="true" />
                 Stop
               </button>
 
@@ -247,7 +242,7 @@ export function OverviewLifecycleTab({
                 onClick={() => void runLifecycle("Restart", () => deploymentsApi.restart(app.app_id))}
                 className="ui-btn-secondary"
               >
-                <RotateCw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <RotateCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 Restart
               </button>
             </div>
@@ -255,9 +250,13 @@ export function OverviewLifecycleTab({
         </section>
       </div>
 
+      {runtimeSlot}
+
       <section className="ui-panel overflow-hidden border-l-2 border-l-[var(--status-critical)] text-xs">
         <div className="border-b border-hairline bg-subtle px-4 py-2.5">
-          <h2 className="text-xs font-semibold text-[var(--status-critical-text)]">Danger Zone</h2>
+          <h2 className="text-[13px] font-semibold text-[var(--status-critical-text)]">
+            Danger Zone
+          </h2>
         </div>
         <div className="divide-y divide-hairline">
           <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
@@ -280,7 +279,9 @@ export function OverviewLifecycleTab({
 
           <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <div className="text-xs font-medium text-[var(--status-critical-text)]">Purge Application</div>
+              <div className="text-xs font-medium text-[var(--status-critical-text)]">
+                Purge Application
+              </div>
               <p className="mt-0.5 text-[11px] text-ink-secondary">
                 Permanently destroys labeled containers, networks, and volumes. Optionally removes
                 images, project checkout, and encrypted secrets.
@@ -298,9 +299,9 @@ export function OverviewLifecycleTab({
                 setPurgeReason("");
                 setPurgeOpen(true);
               }}
-              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:cursor-not-allowed disabled:opacity-50"
+              className="ui-btn-danger-solid shrink-0"
             >
-              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
               Purge
             </button>
           </div>
@@ -325,7 +326,7 @@ export function OverviewLifecycleTab({
           <button
             type="button"
             onClick={() => void handleStopConfirm()}
-            className="inline-flex items-center justify-center rounded-md bg-[var(--status-warning)] px-3.5 py-1.5 text-xs font-medium text-[#0c0d0f] transition-colors hover:bg-[#ca8a04]"
+            className="ui-btn-warning-solid"
           >
             Confirm stop
           </button>
@@ -357,7 +358,7 @@ export function OverviewLifecycleTab({
           <button
             type="button"
             onClick={() => void handleUnregisterConfirm()}
-            className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626]"
+            className="ui-btn-danger-solid"
           >
             Confirm unregister
           </button>
@@ -448,7 +449,7 @@ export function OverviewLifecycleTab({
             <button
               type="submit"
               disabled={!canPurgeSubmit || busyAction === "Purge"}
-              className="inline-flex items-center justify-center rounded-md bg-[var(--status-critical)] px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#dc2626] disabled:cursor-not-allowed disabled:opacity-40"
+              className="ui-btn-danger-solid"
             >
               Permanently purge
             </button>

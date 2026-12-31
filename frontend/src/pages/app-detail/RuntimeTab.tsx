@@ -1,34 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { Activity, AlertTriangle, RefreshCw, ServerOff } from "lucide-react";
+import { Activity, RefreshCw, ServerOff } from "lucide-react";
 import { HubProblemError } from "../../api/client";
 import { observabilityApi, runtimeApi } from "../../api/endpoints";
 import type { AppDetail, ContainerMetric, RuntimeVolumeMount } from "../../api/types";
+import { Banner } from "../../components/Banner";
 import { EmptyState } from "../../components/EmptyState";
+import { MetricBar } from "../../components/MetricBar";
 import { ProblemAlert } from "../../components/ProblemAlert";
+import { SkeletonBar } from "../../components/Skeleton";
 import { StateBadge } from "../../components/StateBadge";
+import { formatBytes, formatUptime } from "../../lib/format";
 
 function formatVolume(vol: string | RuntimeVolumeMount): string {
   if (typeof vol === "string") return vol;
   const label = vol.name || vol.type || "volume";
   return vol.destination ? `${label} -> ${vol.destination}` : label;
-}
-
-function formatBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined) return "—";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-}
-
-function formatUptime(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return "—";
-  const s = Math.max(0, Math.floor(seconds));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s % 60}s`;
-  return `${s}s`;
 }
 
 function isAgentUnavailableError(err: unknown): boolean {
@@ -73,7 +59,7 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xs font-semibold text-ink">Live Runtime Snapshot</h2>
+          <h2 className="text-[13px] font-semibold text-ink">Live Runtime Snapshot</h2>
           <p className="mt-0.5 text-xs text-ink-secondary">
             Read-only container state and live resource metrics inspected via the execution agent.
           </p>
@@ -92,60 +78,50 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
               query.isFetching || metricsQuery.isFetching ? "animate-spin" : ""
             }`}
             strokeWidth={1.75}
+            aria-hidden="true"
           />
           Refresh
         </button>
       </div>
 
       {isMetricsUnavailable && !isUnavailable && (
-        <div
+        <Banner
+          tone="warning"
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline border-l-2 border-l-[var(--status-warning)] bg-subtle px-3.5 py-2 text-xs text-ink"
+          action={
+            <button
+              type="button"
+              onClick={() => void metricsQuery.refetch()}
+              className="ui-btn-secondary py-1 text-[11px]"
+            >
+              Retry metrics
+            </button>
+          }
         >
-          <span className="inline-flex items-center gap-2">
-            <ServerOff className="h-3.5 w-3.5 text-[var(--status-warning)]" strokeWidth={1.75} />
-            Live metrics temporarily unavailable (503 AGENT_UNAVAILABLE). Showing runtime snapshot.
-          </span>
-          <button
-            type="button"
-            onClick={() => void metricsQuery.refetch()}
-            className="ui-btn-secondary py-1 text-[11px]"
-          >
-            Retry metrics
-          </button>
-        </div>
+          Live metrics temporarily unavailable (503 AGENT_UNAVAILABLE). Showing runtime snapshot.
+        </Banner>
       )}
 
       {appWarnings.length > 0 && (
-        <div className="space-y-1.5" role="alert">
+        <div className="space-y-1.5">
           {appWarnings.map((w, idx) => (
-            <div
+            <Banner
               key={`${w.code}-${w.target}-${idx}`}
-              className={`flex flex-wrap items-center gap-2 rounded-md border border-hairline border-l-2 bg-subtle px-3.5 py-2 text-xs ${
-                w.severity === "critical"
-                  ? "border-l-[var(--status-critical)]"
-                  : "border-l-[var(--status-warning)]"
-              }`}
+              tone={w.severity === "critical" ? "critical" : "warning"}
             >
-              <AlertTriangle
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  w.severity === "critical"
-                    ? "text-[var(--status-critical)]"
-                    : "text-[var(--status-warning)]"
-                }`}
-                strokeWidth={1.75}
-              />
-              <StateBadge value={w.severity} />
-              <span className="font-mono text-[11px] font-medium text-ink">{w.code}</span>
-              <span className="text-ink-secondary">{w.message}</span>
-            </div>
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <StateBadge value={w.severity} />
+                <span className="font-mono text-[11px] font-medium text-ink">{w.code}</span>
+                <span className="text-ink-secondary">{w.message}</span>
+              </span>
+            </Banner>
           ))}
         </div>
       )}
 
       {isUnavailable ? (
         <EmptyState
-          icon={<ServerOff className="h-5 w-5 text-[var(--status-warning)]" strokeWidth={1.5} />}
+          icon={<ServerOff className="h-5 w-5 text-[var(--status-warning)]" strokeWidth={1.5} aria-hidden="true" />}
           title="Execution agent unavailable"
           description="Execution agent or Docker is currently unavailable. Start hub-agent and retry inspection."
           action={
@@ -164,19 +140,22 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
       ) : query.error != null ? (
         <ProblemAlert error={query.error} />
       ) : query.isLoading ? (
-        <div className="py-12 text-center text-xs text-ink-secondary">Inspecting runtime…</div>
+        <div className="space-y-3" role="status" aria-label="Inspecting runtime">
+          <SkeletonBar className="h-10 w-full" />
+          <SkeletonBar className="h-32 w-full" />
+        </div>
       ) : query.data ? (
         <div className="space-y-4">
-          <div className="ui-panel flex flex-wrap items-center divide-x divide-hairline overflow-hidden text-xs">
-            <div className="flex items-center gap-2 px-4 py-2.5">
+          <div className="ui-panel flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2">
               <span className="text-ink-muted">Actual</span>
               <StateBadge value={query.data.actual_state} />
             </div>
-            <div className="px-4 py-2.5 font-mono text-[11px] text-ink-secondary tabular-nums">
+            <div className="font-mono text-[11px] text-ink-secondary tabular-nums">
               <span className="text-ink-muted">deployment </span>
               {query.data.deployment_id ? query.data.deployment_id.slice(0, 8) : "—"}
             </div>
-            <div className="px-4 py-2.5 font-mono text-[11px] text-ink-secondary tabular-nums">
+            <div className="font-mono text-[11px] text-ink-secondary tabular-nums">
               <span className="text-ink-muted">source_rev </span>
               {query.data.source_rev ? query.data.source_rev.slice(0, 12) : "—"}
             </div>
@@ -184,7 +163,7 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
 
           {query.data.containers.length === 0 ? (
             <EmptyState
-              icon={<Activity className="h-5 w-5" strokeWidth={1.5} />}
+              icon={<Activity className="h-5 w-5" strokeWidth={1.5} aria-hidden="true" />}
               title="No running containers"
               description="No managed containers are currently present for this application."
             />
@@ -199,12 +178,6 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                     (w.target === targetKey || w.target === `${app.app_id}/${c.name}`),
                 );
                 const memPct = metric?.mem_percent ?? null;
-                const memBarColor =
-                  memPct !== null && memPct >= 95
-                    ? "bg-rose-500"
-                    : memPct !== null && memPct >= 85
-                      ? "bg-amber-500"
-                      : "bg-emerald-500";
 
                 return (
                   <div key={c.id} className="space-y-3.5 p-4 text-xs">
@@ -218,12 +191,12 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {metric?.oom_killed && (
-                          <span className="inline-flex items-center rounded border border-[rgba(239,68,68,0.3)] bg-[rgba(239,68,68,0.1)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--status-critical-text)]">
+                          <span className="inline-flex items-center rounded border border-[var(--status-critical-border)] bg-[var(--status-critical-bg)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--status-critical-text)]">
                             OOM Killed
                           </span>
                         )}
                         {hasRestartLoop && (
-                          <span className="inline-flex items-center rounded border border-[rgba(239,68,68,0.3)] bg-[rgba(239,68,68,0.1)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--status-critical-text)]">
+                          <span className="inline-flex items-center rounded border border-[var(--status-critical-border)] bg-[var(--status-critical-bg)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--status-critical-text)]">
                             Restart Loop
                           </span>
                         )}
@@ -233,8 +206,8 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                     </div>
 
                     {metric && (
-                      <div className="grid divide-y divide-hairline overflow-hidden rounded-md border border-hairline bg-canvas sm:grid-cols-2 sm:divide-x lg:grid-cols-4 lg:divide-y-0">
-                        <div className="px-3 py-2.5">
+                      <div className="grid gap-px overflow-hidden rounded-md border border-hairline bg-hairline sm:grid-cols-2 lg:grid-cols-4">
+                        <div className="bg-canvas px-3 py-2.5">
                           <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                             CPU
                           </div>
@@ -246,18 +219,21 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                           </div>
                         </div>
 
-                        <div className="px-3 py-2.5">
+                        <div className="bg-canvas px-3 py-2.5">
                           <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                             <span>Memory</span>
                             <span className="font-mono text-ink-secondary tabular-nums">
                               {memPct !== null ? `${memPct.toFixed(1)}%` : "—"}
                             </span>
                           </div>
-                          <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-hairline">
-                            <div
-                              className={`h-full transition-all ${memBarColor}`}
-                              data-testid={`mem-bar-${c.service || c.id}`}
-                              style={{ width: `${Math.min(100, memPct ?? 0)}%` }}
+                          <div className="mt-1.5">
+                            <MetricBar
+                              value={memPct}
+                              max={100}
+                              warningAt={85}
+                              criticalAt={95}
+                              label={`${c.service || c.name} memory usage`}
+                              testId={`mem-bar-${c.service || c.id}`}
                             />
                           </div>
                           <div className="mt-1 font-mono text-[10px] text-ink-muted tabular-nums">
@@ -265,7 +241,7 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                           </div>
                         </div>
 
-                        <div className="px-3 py-2.5">
+                        <div className="bg-canvas px-3 py-2.5">
                           <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                             PIDs / Uptime
                           </div>
@@ -277,7 +253,7 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                           </div>
                         </div>
 
-                        <div className="px-3 py-2.5">
+                        <div className="bg-canvas px-3 py-2.5">
                           <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                             Network I/O
                           </div>
@@ -326,7 +302,7 @@ export function RuntimeTab({ app }: { app: AppDetail }) {
                               key={net}
                               className={`rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none ${
                                 net === "hub_ingress"
-                                  ? "border-[rgba(34,197,94,0.25)] bg-[rgba(34,197,94,0.08)] text-[var(--status-healthy-text)]"
+                                  ? "border-[var(--status-healthy-border)] bg-[var(--status-healthy-bg)] text-[var(--status-healthy-text)]"
                                   : "border-hairline bg-subtle text-ink-secondary"
                               }`}
                             >

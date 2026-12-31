@@ -3,17 +3,16 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { History, RotateCcw } from "lucide-react";
 import { deploymentsApi } from "../../api/endpoints";
 import type { AppDetail, DeploymentSummary } from "../../api/types";
+import { Banner } from "../../components/Banner";
+import { CopyButton } from "../../components/CopyButton";
 import { CursorLoadMore } from "../../components/CursorLoadMore";
 import { EmptyState } from "../../components/EmptyState";
+import { KeyValueTable, type KeyValueRow } from "../../components/KeyValueTable";
 import { Modal } from "../../components/Modal";
 import { ProblemAlert } from "../../components/ProblemAlert";
+import { SkeletonRows } from "../../components/Skeleton";
 import { StateBadge } from "../../components/StateBadge";
-
-function formatTs(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
-}
+import { formatTimestamp } from "../../lib/format";
 
 export function DeploymentsTab({
   app,
@@ -86,32 +85,117 @@ export function DeploymentsTab({
     ? (effCfg["clamped_fields"] as string[])
     : [];
 
+  const detailRows: KeyValueRow[] = detail
+    ? [
+        {
+          label: "source_revision",
+          labelMono: true,
+          value: detail.source_revision ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="break-all font-mono text-[11px] text-ink tabular-nums">
+                {detail.source_revision}
+              </span>
+              <CopyButton value={detail.source_revision} label="Copy" ariaLabel="Copy source revision" />
+            </div>
+          ) : (
+            "—"
+          ),
+        },
+        {
+          label: "rollback_of_deployment_id",
+          labelMono: true,
+          value: detail.rollback_of_deployment_id ?? "—",
+          mono: true,
+        },
+        {
+          label: "manifest_sha256",
+          labelMono: true,
+          value: (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="break-all font-mono text-[11px] text-ink-secondary tabular-nums">
+                {detail.manifest_sha256}
+              </span>
+              <CopyButton value={detail.manifest_sha256} label="Copy" ariaLabel="Copy manifest SHA-256" />
+            </div>
+          ),
+        },
+        {
+          label: "compose_sha256",
+          labelMono: true,
+          value: (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="break-all font-mono text-[11px] text-ink-secondary tabular-nums">
+                {detail.compose_sha256}
+              </span>
+              <CopyButton value={detail.compose_sha256} label="Copy" ariaLabel="Copy compose SHA-256" />
+            </div>
+          ),
+        },
+        {
+          label: "override_sha256",
+          labelMono: true,
+          value: detail.override_sha256 ?? "—",
+          mono: true,
+        },
+        {
+          label: "config_override_version",
+          labelMono: true,
+          value: (
+            <span className="font-mono text-[11px] text-ink tabular-nums">
+              {overrideVer !== undefined && overrideVer !== null ? `v${String(overrideVer)}` : "none"}
+              {overrideSha ? ` (${String(overrideSha).slice(0, 12)})` : ""}
+            </span>
+          ),
+        },
+        ...(clampedFields.length > 0
+          ? [
+              {
+                label: "clamped_fields",
+                labelMono: true,
+                value: (
+                  <span className="font-mono text-[11px] text-[var(--status-warning-text)]">
+                    {clampedFields.join(", ")}
+                  </span>
+                ),
+              },
+            ]
+          : []),
+      ]
+    : [];
+
   return (
     <div className="space-y-4">
       {actionError != null && <ProblemAlert error={actionError} />}
       {listQuery.error != null && <ProblemAlert error={listQuery.error} />}
 
       {listQuery.isLoading ? (
-        <div className="py-12 text-center text-xs text-ink-secondary">Loading deployments…</div>
+        <div className="ui-panel overflow-hidden">
+          <div className="border-b border-hairline bg-surface px-4 py-2.5 text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+            Loading deployments
+          </div>
+          <SkeletonRows rows={4} columns={5} />
+        </div>
       ) : items.length === 0 ? (
-        <EmptyState
-          icon={<History className="h-5 w-5" strokeWidth={1.5} />}
-          title="No deployments yet"
-          description="Trigger Deploy from the Overview tab to create the first deployment provenance record."
-        />
+        listQuery.error != null ? null : (
+          <EmptyState
+            icon={<History className="h-5 w-5" strokeWidth={1.5} aria-hidden="true" />}
+            title="No deployments yet"
+            description="Trigger Deploy from the Overview section to create the first deployment provenance record."
+          />
+        )
       ) : (
         <div className="ui-panel overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <th className="ui-th">Action</th>
-                  <th className="ui-th">Status</th>
-                  <th className="ui-th">Revision</th>
-                  <th className="ui-th">Failure</th>
-                  <th className="ui-th">Created</th>
-                  <th className="ui-th">Finished</th>
-                  <th className="ui-th text-right">Actions</th>
+                  <th scope="col" className="ui-th">Action</th>
+                  <th scope="col" className="ui-th">Status</th>
+                  <th scope="col" className="ui-th">Revision</th>
+                  <th scope="col" className="ui-th hidden md:table-cell">Failure</th>
+                  <th scope="col" className="ui-th">Created</th>
+                  <th scope="col" className="ui-th hidden md:table-cell">Finished</th>
+                  <th scope="col" className="ui-th text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">
@@ -121,31 +205,31 @@ export function DeploymentsTab({
                     className="cursor-pointer transition-colors hover:bg-subtle"
                     onClick={() => setSelectedId(dep.id)}
                   >
-                    <td className="ui-td">
+                    <td className="ui-td whitespace-nowrap">
                       <StateBadge value={dep.action} />
                     </td>
-                    <td className="ui-td">
+                    <td className="ui-td whitespace-nowrap">
                       <StateBadge value={dep.status} />
                     </td>
                     <td
-                      className="ui-td ui-mono-id text-ink-secondary"
+                      className="ui-td ui-mono-id whitespace-nowrap text-ink-secondary"
                       title={dep.source_revision ?? ""}
                     >
                       {dep.source_revision ? dep.source_revision.slice(0, 12) : "—"}
                     </td>
-                    <td className="ui-td text-[var(--status-critical-text)]">
+                    <td className="ui-td hidden text-[var(--status-critical-text)] md:table-cell">
                       {dep.failure_phase || dep.error_code
                         ? `${dep.failure_phase ?? "error"} / ${dep.error_code ?? ""}`
                         : "—"}
                     </td>
-                    <td className="ui-td text-ink-secondary tabular-nums">
-                      {formatTs(dep.created_at)}
+                    <td className="ui-td whitespace-nowrap text-ink-secondary tabular-nums">
+                      {formatTimestamp(dep.created_at)}
                     </td>
-                    <td className="ui-td text-ink-secondary tabular-nums">
-                      {formatTs(dep.finished_at)}
+                    <td className="ui-td hidden whitespace-nowrap text-ink-secondary tabular-nums md:table-cell">
+                      {formatTimestamp(dep.finished_at)}
                     </td>
                     <td
-                      className="ui-td text-right"
+                      className="ui-td whitespace-nowrap text-right"
                       onClick={(ev) => ev.stopPropagation()}
                     >
                       {dep.status === "succeeded" && (
@@ -155,7 +239,7 @@ export function DeploymentsTab({
                           onClick={() => setRollbackTarget(dep)}
                           className="ui-btn-secondary py-1 text-[11px]"
                         >
-                          <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+                          <RotateCcw className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
                           Rollback
                         </button>
                       )}
@@ -184,7 +268,7 @@ export function DeploymentsTab({
         drawer
       >
         {detailQuery.isLoading ? (
-          <div className="py-8 text-center text-xs text-ink-secondary">Loading deployment…</div>
+          <SkeletonRows rows={4} columns={2} />
         ) : detailQuery.error != null ? (
           <ProblemAlert error={detailQuery.error} />
         ) : detail ? (
@@ -201,89 +285,23 @@ export function DeploymentsTab({
                   onClick={() => setRollbackTarget(detail)}
                   className="ui-btn-secondary"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                   Rollback to this deployment
                 </button>
               )}
             </div>
 
             {(detail.failure_phase || detail.error_code || detail.error_summary) && (
-              <div className="rounded-md border border-hairline border-l-2 border-l-[var(--status-critical)] bg-subtle p-3 text-xs">
-                <div className="font-mono text-[11px] font-medium text-[var(--status-critical-text)]">
-                  Failure: {detail.failure_phase ?? "unknown"} ({detail.error_code ?? "error"})
-                </div>
-                {detail.error_summary && (
-                  <p className="mt-1 text-ink-secondary">{detail.error_summary}</p>
-                )}
-              </div>
+              <Banner
+                tone="critical"
+                title={`Failure: ${detail.failure_phase ?? "unknown"} (${detail.error_code ?? "error"})`}
+              >
+                {detail.error_summary ?? "Deployment failed."}
+              </Banner>
             )}
 
             <div className="overflow-hidden rounded-md border border-hairline bg-canvas">
-              <table className="w-full text-left text-xs">
-                <tbody className="divide-y divide-hairline">
-                  <tr>
-                    <th className="w-44 px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
-                      source_revision
-                    </th>
-                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink tabular-nums">
-                      {detail.source_revision ?? "—"}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
-                      rollback_of_deployment_id
-                    </th>
-                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink tabular-nums">
-                      {detail.rollback_of_deployment_id ?? "—"}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
-                      manifest_sha256
-                    </th>
-                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink-secondary tabular-nums">
-                      {detail.manifest_sha256}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
-                      compose_sha256
-                    </th>
-                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink-secondary tabular-nums">
-                      {detail.compose_sha256}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
-                      override_sha256
-                    </th>
-                    <td className="break-all px-3.5 py-2 font-mono text-[11px] text-ink-secondary tabular-nums">
-                      {detail.override_sha256 ?? "—"}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-ink-muted">
-                      config_override_version
-                    </th>
-                    <td className="px-3.5 py-2 font-mono text-[11px] text-ink tabular-nums">
-                      {overrideVer !== undefined && overrideVer !== null
-                        ? `v${String(overrideVer)}`
-                        : "none"}
-                      {overrideSha ? ` (${String(overrideSha).slice(0, 12)})` : ""}
-                    </td>
-                  </tr>
-                  {clampedFields.length > 0 && (
-                    <tr>
-                      <th className="px-3.5 py-2 font-mono text-[11px] font-normal text-[var(--status-warning-text)]">
-                        clamped_fields
-                      </th>
-                      <td className="px-3.5 py-2 font-mono text-[11px] text-[var(--status-warning-text)]">
-                        {clampedFields.join(", ")}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+              <KeyValueTable labelWidthClass="w-44" rows={detailRows} />
             </div>
 
             <div>
@@ -308,7 +326,7 @@ export function DeploymentsTab({
               <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
                 Log Tail
               </h3>
-              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-hairline bg-canvas p-3 font-mono text-[11px] leading-relaxed text-ink">
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-hairline bg-terminal p-3 font-mono text-[11px] leading-relaxed text-ink">
                 {detail.log_tail || "No log tail recorded."}
               </pre>
             </div>
