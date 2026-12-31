@@ -4,15 +4,17 @@ import { HubProblemError } from "../api/client";
 export function ProblemAlert({
   error,
   fallback = "An unexpected error occurred.",
+  hideFieldErrors = false,
 }: {
   error: unknown;
   fallback?: string;
+  hideFieldErrors?: boolean;
 }) {
   if (!error) return null;
   const isProblem = error instanceof HubProblemError;
   const title = isProblem ? `${error.title} (${error.code})` : "Error";
   const detail = isProblem ? error.detail : error instanceof Error ? error.message : fallback;
-  const fieldErrors = isProblem ? error.errors : [];
+  const fieldErrors = isProblem && !hideFieldErrors ? error.errors : [];
   const requestId = isProblem ? error.requestId : null;
 
   return (
