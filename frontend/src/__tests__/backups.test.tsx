@@ -229,7 +229,21 @@ describe("M5 Backups UI", () => {
     renderWithClient(<BackupsPage />);
     await screen.findByText(/Execution agent unreachable/i);
     expect(screen.getByText(/abcdef123456/)).toBeInTheDocument();
-    expect(screen.getByText(/Backup Layer 1/)).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Backup Layer 1/ })).toBeDisabled();
+    expect(screen.getAllByText(/Disabled while execution agent is unreachable/i).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("displays low disk warning and copy button on staged restore CLI command", async () => {
+    vi.mocked(backupsApi.getStatus).mockResolvedValue({
+      ...BASE_STATUS,
+      free_bytes_ok: false,
+      free_bytes: 512 * 1024 * 1024,
+    });
+    renderWithClient(<BackupsPage />);
+    expect(await screen.findByText(/512\.0 MiB \(low\)/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Copy offline restore CLI command/i }),
+    ).toBeInTheDocument();
   });
 
   it("supports init modal, layer1/full triggers, check subset, prune dry_run/confirm, and never offers layer1 live restore", async () => {
