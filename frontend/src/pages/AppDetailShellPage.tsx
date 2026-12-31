@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { appsApi, deploymentsApi } from "../api/endpoints";
+import { Banner } from "../components/Banner";
 import { ProblemAlert } from "../components/ProblemAlert";
+import { Skeleton, SkeletonBar, SkeletonRows } from "../components/Skeleton";
 import { StateBadge } from "../components/StateBadge";
 import { OverviewLifecycleTab } from "./app-detail/OverviewLifecycleTab";
 import { DeploymentsTab } from "./app-detail/DeploymentsTab";
@@ -14,27 +16,67 @@ import { OverridesTab } from "./app-detail/OverridesTab";
 import { SecretsTab } from "./app-detail/SecretsTab";
 import { LogsTab } from "./app-detail/LogsTab";
 import { BackupsTab } from "./app-detail/BackupsTab";
+import { SubSectionTabs } from "./app-detail/SubSectionTabs";
 
-const TABS = [
+const SECTIONS = [
   { id: "overview", label: "Overview" },
   { id: "deployments", label: "Deployments" },
-  { id: "runtime", label: "Runtime" },
-  { id: "routes", label: "Routes" },
-  { id: "ports", label: "Ports" },
-  { id: "overrides", label: "Overrides" },
-  { id: "secrets", label: "Secrets" },
+  { id: "configuration", label: "Configuration" },
+  { id: "networking", label: "Networking" },
   { id: "logs", label: "Logs" },
   { id: "backups", label: "Backups" },
 ] as const;
 
-type TabId = (typeof TABS)[number]["id"];
-const VALID_TAB_IDS = new Set<string>(TABS.map((t) => t.id));
+type SectionId = (typeof SECTIONS)[number]["id"];
+type ConfigSubTab = "overrides" | "secrets";
+type NetworkSubTab = "routes" | "ports";
+type LegacyTabId =
+  | "overview"
+  | "runtime"
+  | "deployments"
+  | "overrides"
+  | "secrets"
+  | "routes"
+  | "ports"
+  | "logs"
+  | "backups";
 
-function resolveTab(raw: string | null): TabId {
-  if (raw && VALID_TAB_IDS.has(raw)) {
-    return raw as TabId;
+const CONFIG_SUB_TABS = [
+  { id: "overrides", label: "Overrides" },
+  { id: "secrets", label: "Secrets" },
+] as const;
+
+const NETWORK_SUB_TABS = [
+  { id: "routes", label: "Routes" },
+  { id: "ports", label: "Ports" },
+] as const;
+
+function resolveWorkspaceState(raw: string | null): {
+  section: SectionId;
+  configSubTab: ConfigSubTab;
+  networkSubTab: NetworkSubTab;
+  focusRuntime: boolean;
+} {
+  switch (raw) {
+    case "runtime":
+      return { section: "overview", configSubTab: "overrides", networkSubTab: "routes", focusRuntime: true };
+    case "deployments":
+      return { section: "deployments", configSubTab: "overrides", networkSubTab: "routes", focusRuntime: false };
+    case "overrides":
+      return { section: "configuration", configSubTab: "overrides", networkSubTab: "routes", focusRuntime: false };
+    case "secrets":
+      return { section: "configuration", configSubTab: "secrets", networkSubTab: "routes", focusRuntime: false };
+    case "routes":
+      return { section: "networking", configSubTab: "overrides", networkSubTab: "routes", focusRuntime: false };
+    case "ports":
+      return { section: "networking", configSubTab: "overrides", networkSubTab: "ports", focusRuntime: false };
+    case "logs":
+      return { section: "logs", configSubTab: "overrides", networkSubTab: "routes", focusRuntime: false };
+    case "backups":
+      return { section: "backups", configSubTab: "overrides", networkSubTab: "routes", focusRuntime: false };
+    default:
+      return { section: "overview", configSubTab: "overrides", networkSubTab: "routes", focusRuntime: false };
   }
-  return "overview";
 }
 
 interface CompletedBanner {
@@ -48,12 +90,28 @@ export function AppDetailShellPage() {
   const { appId = "" } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const activeTab = resolveTab(searchParams.get("tab"));
 
+  const rawTab = searchParams.get("tab");
+  const resolved = resolveWorkspaceState(rawTab);
+  const activeSection = resolved.section;
+
+  const [lastConfigSubTab, setLastConfigSubTab] = useState<ConfigSubTab>("overrides");
+  const [lastNetworkSubTab, setLastNetworkSubTab] = useState<NetworkSubTab>("routes");
   const [pollingDeploymentId, setPollingDeploymentId] = useState<string | null>(null);
   const [completedBanner, setCompletedBanner] = useState<CompletedBanner | null>(null);
   const [inspectDeploymentId, setInspectDeploymentId] = useState<string | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const runtimeSectionRef = useRef<HTMLElement | null>(null);
+
+  const activeConfigSubTab: ConfigSubTab =
+    rawTab === "overrides" || rawTab === "secrets" ? rawTab : lastConfigSubTab;
+  const activeNetworkSubTab: NetworkSubTab =
+    rawTab === "routes" || rawTab === "ports" ? rawTab : lastNetworkSubTab;
+
+  useEffect(() => {
+    if (rawTab === "overrides" || rawTab === "secrets") setLastConfigSubTab(rawTab);
+    if (rawTab === "routes" || rawTab === "ports") setLastNetworkSubTab(rawTab);
+  }, [rawTab]);
 
   const appQuery = useQuery({
     queryKey: ["app", appId],
@@ -93,27 +151,47 @@ export function AppDetailShellPage() {
     }
   }, [pollQuery.data, pollingDeploymentId, queryClient, appId]);
 
-  function selectTab(tabId: TabId) {
+  // Deep-link ?tab=runtime focuses & scrolls to the inline Live Runtime section inside Overview.
+  useEffect(() => {
+    if (!resolved.focusRuntime || !appQuery.data || !runtimeSectionRef.current) return;
+    const el = runtimeSectionRef.current;
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: prefersReduced ? "auto" : "smooth", block: "start" });
+    }
+    el.focus({ preventScroll: true });
+  }, [resolved.focusRuntime, appQuery.data]);
+
+  function setCanonicalTab(tabId: LegacyTabId) {
     const next = new URLSearchParams(searchParams);
     next.set("tab", tabId);
     setSearchParams(next, { replace: true });
   }
 
+  function selectSection(sectionId: SectionId) {
+    if (sectionId === "configuration") {
+      setCanonicalTab(lastConfigSubTab);
+      return;
+    }
+    if (sectionId === "networking") {
+      setCanonicalTab(lastNetworkSubTab);
+      return;
+    }
+    setCanonicalTab(sectionId);
+  }
+
   function handleTabKeyDown(ev: KeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIndex: number | null = null;
-    if (ev.key === "ArrowRight") {
-      nextIndex = (index + 1) % TABS.length;
-    } else if (ev.key === "ArrowLeft") {
-      nextIndex = (index - 1 + TABS.length) % TABS.length;
-    } else if (ev.key === "Home") {
-      nextIndex = 0;
-    } else if (ev.key === "End") {
-      nextIndex = TABS.length - 1;
-    }
+    if (ev.key === "ArrowRight") nextIndex = (index + 1) % SECTIONS.length;
+    else if (ev.key === "ArrowLeft") nextIndex = (index - 1 + SECTIONS.length) % SECTIONS.length;
+    else if (ev.key === "Home") nextIndex = 0;
+    else if (ev.key === "End") nextIndex = SECTIONS.length - 1;
     if (nextIndex === null) return;
     ev.preventDefault();
-    const target = TABS[nextIndex];
-    selectTab(target.id);
+    selectSection(SECTIONS[nextIndex].id);
     tabRefs.current[nextIndex]?.focus();
   }
 
@@ -126,11 +204,27 @@ export function AppDetailShellPage() {
 
   function handleInspectDeployment(deploymentId: string) {
     setInspectDeploymentId(deploymentId);
-    selectTab("deployments");
+    setCanonicalTab("deployments");
   }
 
   if (appQuery.isLoading) {
-    return <div className="py-12 text-center text-xs text-ink-secondary">Loading application…</div>;
+    return (
+      <div className="space-y-5" role="status" aria-label="Loading application">
+        <div className="space-y-2.5">
+          <Skeleton className="h-3 w-28" />
+          <Skeleton className="h-6 w-48" />
+          <Skeleton className="h-3 w-36" />
+        </div>
+        <SkeletonBar className="h-9 w-full" />
+        <div className="grid gap-4 lg:grid-cols-2">
+          <SkeletonBar className="h-48 w-full" />
+          <SkeletonBar className="h-48 w-full" />
+        </div>
+        <div className="ui-panel overflow-hidden">
+          <SkeletonRows rows={3} columns={4} />
+        </div>
+      </div>
+    );
   }
 
   if (appQuery.error != null) {
@@ -140,7 +234,7 @@ export function AppDetailShellPage() {
           <Link to="/apps" className="transition-colors hover:text-ink">
             Apps
           </Link>
-          <span>/</span>
+          <span aria-hidden="true">/</span>
           <span className="font-mono text-ink-secondary">{appId}</span>
         </div>
         <ProblemAlert error={appQuery.error} />
@@ -157,6 +251,9 @@ export function AppDetailShellPage() {
     pollQuery.data?.status === "queued" ||
     pollQuery.data?.status === "running";
 
+  const panelId = `workspace-panel-${activeSection}`;
+  const activeTabButtonId = `workspace-tab-${activeSection}`;
+
   return (
     <div className="space-y-5">
       <div className="space-y-2.5">
@@ -170,10 +267,14 @@ export function AppDetailShellPage() {
 
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
-            <h1 className="text-lg font-semibold tracking-tight text-ink">{app.name}</h1>
+            <h1 className="text-lg font-semibold leading-6 tracking-[-0.015em] text-ink">
+              {app.name}
+            </h1>
             <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-muted">
               <span className="uppercase">{app.source_type}</span>
-              <span className="text-strong">·</span>
+              <span className="text-strong" aria-hidden="true">
+                ·
+              </span>
               <span>manifest v{app.manifest_version}</span>
             </div>
           </div>
@@ -185,121 +286,167 @@ export function AppDetailShellPage() {
       </div>
 
       {pollingDeploymentId && (
-        <div
+        <Banner
+          tone="info"
           role="status"
-          className="flex items-center justify-between gap-3 rounded-md border border-hairline border-l-2 border-l-[var(--status-info)] bg-subtle px-3.5 py-2.5 text-xs text-ink"
+          action={
+            <button
+              type="button"
+              onClick={() => handleInspectDeployment(pollingDeploymentId)}
+              className="text-xs font-medium text-accent-text transition-colors hover:text-ink"
+            >
+              Inspect
+            </button>
+          }
         >
-          <div className="flex items-center gap-2">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--status-info)]" strokeWidth={2} />
+          <span className="inline-flex items-center gap-2 text-ink">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--status-info)]" strokeWidth={2} aria-hidden="true" />
             <span>
               Deployment <span className="ui-mono-id">{pollingDeploymentId.slice(0, 8)}</span> is{" "}
               <strong className="font-medium">{pollQuery.data?.status ?? "queued"}</strong>…
             </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => handleInspectDeployment(pollingDeploymentId)}
-            className="text-xs font-medium text-[var(--status-info-text)] transition-colors hover:text-ink"
-          >
-            Inspect
-          </button>
-        </div>
+          </span>
+        </Banner>
       )}
 
       {completedBanner && !pollingDeploymentId && (
-        <div
+        <Banner
+          tone={completedBanner.status === "succeeded" ? "healthy" : "critical"}
           role="status"
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-md border border-hairline border-l-2 bg-subtle px-3.5 py-2.5 text-xs text-ink ${
-            completedBanner.status === "succeeded"
-              ? "border-l-[var(--status-healthy)]"
-              : "border-l-[var(--status-critical)]"
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {completedBanner.status === "succeeded" ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-healthy)]" strokeWidth={2} />
-            ) : (
-              <XCircle className="h-3.5 w-3.5 text-[var(--status-critical)]" strokeWidth={2} />
-            )}
-            <span>
-              {completedBanner.action} {completedBanner.status} (
-              <span className="ui-mono-id">{completedBanner.deploymentId.slice(0, 8)}</span>)
-              {completedBanner.errorSummary ? `: ${completedBanner.errorSummary}` : ""}
-            </span>
-          </div>
-          <div className="flex items-center gap-3">
+          onDismiss={() => setCompletedBanner(null)}
+          action={
             <button
               type="button"
               onClick={() => handleInspectDeployment(completedBanner.deploymentId)}
-              className="font-medium text-[var(--status-info-text)] underline-offset-2 hover:underline"
+              className="whitespace-nowrap text-xs font-medium text-accent-text transition-colors hover:text-ink"
             >
               Inspect deployment
             </button>
-            <button
-              type="button"
-              onClick={() => setCompletedBanner(null)}
-              className="text-ink-muted transition-colors hover:text-ink"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
+          }
+        >
+          <span className="text-ink">
+            {completedBanner.action} {completedBanner.status} (
+            <span className="ui-mono-id">{completedBanner.deploymentId.slice(0, 8)}</span>)
+            {completedBanner.errorSummary ? `: ${completedBanner.errorSummary}` : ""}
+          </span>
+        </Banner>
       )}
 
       <div
         role="tablist"
         aria-label="Application sections"
-        className="flex items-center gap-1 overflow-x-auto border-b border-hairline"
+        className="flex items-center gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--border-hairline)]"
       >
-        {TABS.map((tab, index) => {
-          const isActive = activeTab === tab.id;
+        {SECTIONS.map((section, index) => {
+          const isActive = activeSection === section.id;
           return (
             <button
-              key={tab.id}
+              key={section.id}
+              id={`workspace-tab-${section.id}`}
               ref={(el) => {
                 tabRefs.current[index] = el;
               }}
               type="button"
               role="tab"
               aria-selected={isActive}
+              aria-controls={`workspace-panel-${section.id}`}
               tabIndex={isActive ? 0 : -1}
-              onClick={() => selectTab(tab.id)}
+              onClick={() => selectSection(section.id)}
               onKeyDown={(ev) => handleTabKeyDown(ev, index)}
-              className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              className={`whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 isActive
                   ? "border-accent text-ink"
                   : "border-transparent text-ink-secondary hover:border-strong hover:text-ink"
               }`}
             >
-              {tab.label}
+              {section.label}
             </button>
           );
         })}
       </div>
 
-      {activeTab === "overview" && (
-        <OverviewLifecycleTab
-          app={app}
-          isDeploymentActive={isDeploymentActive}
-          onDeploymentStarted={handleDeploymentStarted}
-        />
-      )}
-      {activeTab === "deployments" && (
-        <DeploymentsTab
-          app={app}
-          isDeploymentActive={isDeploymentActive}
-          onDeploymentStarted={handleDeploymentStarted}
-          initialInspectId={inspectDeploymentId}
-          onClearInitialInspect={() => setInspectDeploymentId(null)}
-        />
-      )}
-      {activeTab === "runtime" && <RuntimeTab app={app} />}
-      {activeTab === "routes" && <RoutesTab app={app} />}
-      {activeTab === "ports" && <PortsTab app={app} />}
-      {activeTab === "overrides" && <OverridesTab app={app} />}
-      {activeTab === "secrets" && <SecretsTab app={app} />}
-      {activeTab === "logs" && <LogsTab app={app} />}
-      {activeTab === "backups" && <BackupsTab app={app} />}
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={activeTabButtonId}
+        className="space-y-5"
+      >
+        {activeSection === "overview" && (
+          <OverviewLifecycleTab
+            app={app}
+            isDeploymentActive={isDeploymentActive}
+            onDeploymentStarted={handleDeploymentStarted}
+            runtimeSlot={
+              <section
+                id="runtime"
+                ref={runtimeSectionRef}
+                tabIndex={-1}
+                aria-label="Live Runtime"
+                className="scroll-mt-4 outline-none"
+              >
+                <RuntimeTab app={app} />
+              </section>
+            }
+          />
+        )}
+
+        {activeSection === "deployments" && (
+          <DeploymentsTab
+            app={app}
+            isDeploymentActive={isDeploymentActive}
+            onDeploymentStarted={handleDeploymentStarted}
+            initialInspectId={inspectDeploymentId}
+            onClearInitialInspect={() => setInspectDeploymentId(null)}
+          />
+        )}
+
+        {activeSection === "configuration" && (
+          <div className="space-y-4">
+            <SubSectionTabs
+              ariaLabel="Configuration sections"
+              items={CONFIG_SUB_TABS}
+              activeId={activeConfigSubTab}
+              onSelect={(id) => {
+                setLastConfigSubTab(id);
+                setCanonicalTab(id);
+              }}
+              panelId="config-subpanel"
+            />
+            <div id="config-subpanel" role="tabpanel" aria-labelledby={`subtab-${activeConfigSubTab}`}>
+              {activeConfigSubTab === "overrides" ? (
+                <OverridesTab app={app} />
+              ) : (
+                <SecretsTab app={app} />
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeSection === "networking" && (
+          <div className="space-y-4">
+            <SubSectionTabs
+              ariaLabel="Networking sections"
+              items={NETWORK_SUB_TABS}
+              activeId={activeNetworkSubTab}
+              onSelect={(id) => {
+                setLastNetworkSubTab(id);
+                setCanonicalTab(id);
+              }}
+              panelId="network-subpanel"
+            />
+            <div id="network-subpanel" role="tabpanel" aria-labelledby={`subtab-${activeNetworkSubTab}`}>
+              {activeNetworkSubTab === "routes" ? (
+                <RoutesTab app={app} />
+              ) : (
+                <PortsTab app={app} />
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeSection === "logs" && <LogsTab app={app} />}
+        {activeSection === "backups" && <BackupsTab app={app} />}
+      </div>
     </div>
   );
 }
