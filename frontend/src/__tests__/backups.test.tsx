@@ -431,6 +431,55 @@ describe("M5 Backups UI", () => {
     await waitFor(() => expect(backupsApi.revokeAppBackupHook).toHaveBeenCalledWith("akira", "appr-1"));
   });
 
+  it("BackupsTab resets restore flags on success/cancel and shows mutation errors inside modal", async () => {
+    vi.mocked(backupsApi.getAppBackupHooks).mockResolvedValue({
+      app_id: "akira",
+      backup_volumes: [{ volume: "akira_data", mount_path: "/data" }],
+      strategy: "volume_only",
+      pre_backup_hook: null,
+      hook_validation_error: null,
+      active_approval: null,
+      drift_detected: false,
+    });
+    vi.mocked(backupsApi.restoreBackup).mockRejectedValueOnce(new Error("Restore locked"));
+
+    renderWithClient(<BackupsTab app={SAMPLE_APP} />, "/apps/akira");
+    const liveBtns = await screen.findAllByRole("button", { name: "Live Restore" });
+    fireEvent.click(liveBtns[0]);
+    const stopBox = await screen.findByLabelText(/Stop app before restoring/i);
+    const skipBox = screen.getByLabelText(/Skip pre-restore safety backup/i);
+    fireEvent.click(stopBox);
+    fireEvent.click(skipBox);
+    expect(stopBox).toBeChecked();
+    expect(skipBox).toBeChecked();
+
+    // Cancel resets both flags back to false.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Live Restore" })[0]);
+    expect(await screen.findByLabelText(/Stop app before restoring/i)).not.toBeChecked();
+    expect(screen.getByLabelText(/Skip pre-restore safety backup/i)).not.toBeChecked();
+
+    // Error displays inside open modal dialog (not behind backdrop).
+    fireEvent.change(screen.getByLabelText(/Type exact Backup ID/i), { target: { value: L1_BACKUP.id } });
+    fireEvent.change(screen.getByLabelText(/Type exact App ID/i), { target: { value: "akira" } });
+    fireEvent.click(screen.getByLabelText(/Confirm overwriting/i));
+    fireEvent.change(screen.getByLabelText(/Reason \(required\)/i), { target: { value: "test err" } });
+    fireEvent.click(screen.getByRole("button", { name: "Execute Live Restore" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await screen.findByText("Restore locked")).toBeInTheDocument();
+    expect(dialog).toContainElement(screen.getByText("Restore locked"));
+
+    // Successful restore also resets both flags back to false for the next open.
+    fireEvent.click(screen.getByLabelText(/Stop app before restoring/i));
+    fireEvent.click(screen.getByLabelText(/Skip pre-restore safety backup/i));
+    vi.mocked(backupsApi.restoreBackup).mockResolvedValueOnce(STAGE_RESTORE);
+    fireEvent.click(screen.getByRole("button", { name: "Execute Live Restore" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    fireEvent.click(screen.getAllByRole("button", { name: "Live Restore" })[0]);
+    expect(await screen.findByLabelText(/Stop app before restoring/i)).not.toBeChecked();
+    expect(screen.getByLabelText(/Skip pre-restore safety backup/i)).not.toBeChecked();
+  });
+
   it("renders stale, failed, and healthy backup summaries in SystemStatusPage and HostTelemetryBar", async () => {
     const baseSys: SystemStatusResponse = {
       status: "healthy",
