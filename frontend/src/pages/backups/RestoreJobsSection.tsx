@@ -35,13 +35,13 @@ export function RestoreJobsSection({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-hairline bg-surface">
               <tr>
-                <th className="ui-th">Created</th>
-                <th className="ui-th">Mode</th>
-                <th className="ui-th">Layer / App</th>
-                <th className="ui-th">Backup</th>
-                <th className="ui-th">Safety</th>
-                <th className="ui-th">Status</th>
-                <th className="ui-th">Verification / Details</th>
+                <th scope="col" className="ui-th">Created</th>
+                <th scope="col" className="ui-th">Mode</th>
+                <th scope="col" className="ui-th">Layer / App</th>
+                <th scope="col" className="ui-th">Backup</th>
+                <th scope="col" className="ui-th">Safety</th>
+                <th scope="col" className="ui-th">Status</th>
+                <th scope="col" className="ui-th">Verification / Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">

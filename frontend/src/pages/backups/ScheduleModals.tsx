@@ -1,8 +1,10 @@
 import type { BackupScheduleResponse } from "../../api/types";
 import { Modal } from "../../components/Modal";
+import { ProblemAlert } from "../../components/ProblemAlert";
 import { DAY_NAMES } from "./SchedulesSection";
 
 export function ScheduleModals({
+  error,
   schedModalOpen,
   onCloseSched,
   editingSched,
@@ -39,6 +41,7 @@ export function ScheduleModals({
   onConfirmDelete,
   deletePending,
 }: {
+  error?: unknown;
   schedModalOpen: boolean;
   onCloseSched: () => void;
   editingSched: BackupScheduleResponse | null;
@@ -83,6 +86,7 @@ export function ScheduleModals({
         onClose={onCloseSched}
       >
         <div className="space-y-3.5 text-xs">
+          {error != null && <ProblemAlert error={error} />}
           <label className="block">
             <span className="ui-label">Schedule Name</span>
             <input
@@ -263,6 +267,7 @@ export function ScheduleModals({
       >
         {deleteSchedTarget && (
           <div className="space-y-4 text-xs text-ink-secondary">
+            {error != null && <ProblemAlert error={error} />}
             <p>
               Delete schedule{" "}
               <strong className="font-medium text-ink">{deleteSchedTarget.name}</strong>?

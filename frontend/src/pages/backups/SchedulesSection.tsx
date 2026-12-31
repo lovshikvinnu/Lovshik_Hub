@@ -40,14 +40,14 @@ export function SchedulesSection({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-hairline bg-surface">
               <tr>
-                <th className="ui-th">Name</th>
-                <th className="ui-th">Enabled</th>
-                <th className="ui-th">Scope</th>
-                <th className="ui-th">Cadence</th>
-                <th className="ui-th">Retention (L/D/W/M)</th>
-                <th className="ui-th">Next Run (UTC)</th>
-                <th className="ui-th">Last</th>
-                <th className="ui-th sticky right-0 bg-surface text-right">Actions</th>
+                <th scope="col" className="ui-th">Name</th>
+                <th scope="col" className="ui-th">Enabled</th>
+                <th scope="col" className="ui-th">Scope</th>
+                <th scope="col" className="ui-th">Cadence</th>
+                <th scope="col" className="ui-th">Retention (L/D/W/M)</th>
+                <th scope="col" className="ui-th">Next Run (UTC)</th>
+                <th scope="col" className="ui-th">Last</th>
+                <th scope="col" className="ui-th sticky right-0 bg-surface text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">

@@ -158,14 +158,14 @@ export function RoutesPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <th className="ui-th">Hostname</th>
-                  <th className="ui-th">App</th>
-                  <th className="ui-th">Upstream</th>
-                  <th className="ui-th hidden md:table-cell">TLS</th>
-                  <th className="ui-th">Enabled</th>
-                  <th className="ui-th">Sync Status</th>
-                  <th className="ui-th hidden md:table-cell">Last Synced</th>
-                  <th className="ui-th">Last Error</th>
+                  <th scope="col" className="ui-th">Hostname</th>
+                  <th scope="col" className="ui-th">App</th>
+                  <th scope="col" className="ui-th">Upstream</th>
+                  <th scope="col" className="ui-th hidden md:table-cell">TLS</th>
+                  <th scope="col" className="ui-th">Enabled</th>
+                  <th scope="col" className="ui-th">Sync Status</th>
+                  <th scope="col" className="ui-th hidden md:table-cell">Last Synced</th>
+                  <th scope="col" className="ui-th">Last Error</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">

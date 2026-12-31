@@ -136,14 +136,14 @@ export function AuditLogsPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <th className="w-8 px-3 py-2.5">
+                  <th scope="col" className="w-8 px-3 py-2.5">
                     <span className="sr-only">Expand</span>
                   </th>
-                  <th className="ui-th">Timestamp</th>
-                  <th className="ui-th">Action</th>
-                  <th className="ui-th hidden md:table-cell">Target</th>
-                  <th className="ui-th hidden md:table-cell">Actor</th>
-                  <th className="ui-th">Outcome</th>
+                  <th scope="col" className="ui-th">Timestamp</th>
+                  <th scope="col" className="ui-th">Action</th>
+                  <th scope="col" className="ui-th hidden md:table-cell">Target</th>
+                  <th scope="col" className="ui-th hidden md:table-cell">Actor</th>
+                  <th scope="col" className="ui-th">Outcome</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">

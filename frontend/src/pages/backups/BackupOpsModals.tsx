@@ -2,8 +2,10 @@ import { AlertTriangle } from "lucide-react";
 import type { BackupResponse } from "../../api/types";
 import { Banner } from "../../components/Banner";
 import { Modal } from "../../components/Modal";
+import { ProblemAlert } from "../../components/ProblemAlert";
 
 export function BackupOpsModals({
+  error,
   initModalOpen,
   onCloseInit,
   onConfirmInit,
@@ -59,6 +61,7 @@ export function BackupOpsModals({
   onConfirmRestore,
   restorePending,
 }: {
+  error?: unknown;
   initModalOpen: boolean;
   onCloseInit: () => void;
   onConfirmInit: () => void;
@@ -123,6 +126,7 @@ export function BackupOpsModals({
         onClose={onCloseInit}
       >
         <div className="space-y-4 text-xs text-ink-secondary">
+          {error != null && <ProblemAlert error={error} />}
           <p className="leading-relaxed">
             Ensure your Restic password file is backed up in offline key escrow before
             initializing. Losing this password permanently renders all backups unreadable.
@@ -149,6 +153,7 @@ export function BackupOpsModals({
         onClose={onCloseOffsiteInit}
       >
         <div className="space-y-4 text-xs text-ink-secondary">
+          {error != null && <ProblemAlert error={error} />}
           <p className="leading-relaxed">
             Initialize the configured S3 offsite Restic repository using chunker parameters copied
             from the local primary repository (
@@ -177,6 +182,7 @@ export function BackupOpsModals({
         onClose={onCloseCheck}
       >
         <div className="space-y-4 text-xs">
+          {error != null && <ProblemAlert error={error} />}
           <label className="block">
             <span className="ui-label">Data Subset</span>
             <select
@@ -224,6 +230,7 @@ export function BackupOpsModals({
         onClose={onClosePrune}
       >
         <div className="space-y-4 text-xs">
+          {error != null && <ProblemAlert error={error} />}
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
               <span className="ui-label">keep_last</span>
@@ -346,6 +353,7 @@ export function BackupOpsModals({
       >
         {restoreTarget && (
           <div className="space-y-4 text-xs">
+            {error != null && <ProblemAlert error={error} />}
             {restoreMode === "stage" && (
               <Banner tone="warning">
                 Staging extracts to disk for offline cutover. Once complete, stop hub-api and run{" "}

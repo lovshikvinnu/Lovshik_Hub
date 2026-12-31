@@ -233,7 +233,7 @@ export function BackupsPage() {
         tags: pruneTags.split(",").map((t) => t.trim()).filter(Boolean),
         reason: pruneReason.trim() || undefined,
       }),
-    onSuccess: () => { setPruneModalOpen(false); setPruneConfirm(false); setPruneReason(""); setActionError(null); setNotice(pruneDryRun ? "Retention dry-run scheduled." : "Destructive retention prune scheduled."); invalidateAll(); },
+    onSuccess: () => { setPruneModalOpen(false); setPruneDryRun(true); setPruneConfirm(false); setPruneReason(""); setActionError(null); setNotice(pruneDryRun ? "Retention dry-run scheduled." : "Destructive retention prune scheduled."); invalidateAll(); },
     onError: (err) => setActionError(err),
   });
   const restoreMutation = useMutation({
@@ -277,14 +277,21 @@ export function BackupsPage() {
     onError: (err) => setActionError(err),
   });
 
+  function openPruneModal() {
+    setActionError(null);
+    setPruneDryRun(true);
+    setPruneConfirm(false);
+    setPruneReason("");
+    setPruneModalOpen(true);
+  }
   function openRestoreModal(bkp: BackupResponse, mode: "drill" | "stage" | "live") {
     setActionError(null); setRestoreTarget(bkp); setRestoreMode(mode); setRestoreReason(""); setConfirmBackupId(""); setConfirmAppId(""); setConfirmOverwrite(false); setStopAppFirst(false); setSkipSafetyBackup(false);
   }
   function openCreateSchedule() {
-    setEditingSched(null); setSchedName(""); setSchedEnabled(true); setSchedLayer("layer1"); setSchedAppId(""); setSchedKind("daily_utc"); setSchedIntervalHours(24); setSchedTimeUtc("03:00"); setSchedDayOfWeek(0); setSchedKeepLast(7); setSchedKeepDaily(7); setSchedKeepWeekly(4); setSchedKeepMonthly(6); setSchedAutoPrune(false); setSchedModalOpen(true);
+    setActionError(null); setEditingSched(null); setSchedName(""); setSchedEnabled(true); setSchedLayer("layer1"); setSchedAppId(""); setSchedKind("daily_utc"); setSchedIntervalHours(24); setSchedTimeUtc("03:00"); setSchedDayOfWeek(0); setSchedKeepLast(7); setSchedKeepDaily(7); setSchedKeepWeekly(4); setSchedKeepMonthly(6); setSchedAutoPrune(false); setSchedModalOpen(true);
   }
   function openEditSchedule(s: BackupScheduleResponse) {
-    setEditingSched(s); setSchedName(s.name); setSchedEnabled(s.enabled); setSchedLayer(s.layer as "layer1" | "layer2" | "full"); setSchedAppId(s.app_id ?? ""); setSchedKind(s.schedule_kind as "interval_hours" | "daily_utc" | "weekly_utc"); setSchedIntervalHours(s.interval_hours ?? 24); setSchedTimeUtc(s.time_utc ?? "03:00"); setSchedDayOfWeek(s.day_of_week ?? 0); setSchedKeepLast(s.keep_last); setSchedKeepDaily(s.keep_daily); setSchedKeepWeekly(s.keep_weekly); setSchedKeepMonthly(s.keep_monthly); setSchedAutoPrune(s.auto_prune); setSchedModalOpen(true);
+    setActionError(null); setEditingSched(s); setSchedName(s.name); setSchedEnabled(s.enabled); setSchedLayer(s.layer as "layer1" | "layer2" | "full"); setSchedAppId(s.app_id ?? ""); setSchedKind(s.schedule_kind as "interval_hours" | "daily_utc" | "weekly_utc"); setSchedIntervalHours(s.interval_hours ?? 24); setSchedTimeUtc(s.time_utc ?? "03:00"); setSchedDayOfWeek(s.day_of_week ?? 0); setSchedKeepLast(s.keep_last); setSchedKeepDaily(s.keep_daily); setSchedKeepWeekly(s.keep_weekly); setSchedKeepMonthly(s.keep_monthly); setSchedAutoPrune(s.auto_prune); setSchedModalOpen(true);
   }
 
   async function loadMoreBackups() {
@@ -320,6 +327,15 @@ export function BackupsPage() {
   const offsite = deriveOffsiteState(st);
   const liveConfirmValid = restoreMode !== "live" || (restoreTarget !== null && confirmBackupId === restoreTarget.id && confirmAppId === (restoreTarget.app_id ?? "") && confirmOverwrite && restoreReason.trim().length > 0);
 
+  const anyModalOpen =
+    initModalOpen ||
+    offsiteInitModalOpen ||
+    checkModalOpen ||
+    pruneModalOpen ||
+    restoreTarget !== null ||
+    schedModalOpen ||
+    deleteSchedTarget !== null;
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -333,7 +349,7 @@ export function BackupsPage() {
         }
       />
 
-      {actionError != null && <ProblemAlert error={actionError} />}
+      {!anyModalOpen && actionError != null && <ProblemAlert error={actionError} />}
       {statusQuery.error != null && <ProblemAlert error={statusQuery.error} />}
       {notice && <Banner tone="healthy" onDismiss={() => setNotice(null)}>{notice}</Banner>}
 
@@ -357,11 +373,11 @@ export function BackupsPage() {
             offsite={offsite}
             offsiteSyncPending={offsiteSyncMutation.isPending}
             offsiteCheckPending={offsiteCheckMutation.isPending}
-            onInitLocal={() => setInitModalOpen(true)}
+            onInitLocal={() => { setActionError(null); setInitModalOpen(true); }}
             onTriggerLocal={(layer) => triggerMutation.mutate(layer)}
-            onOpenCheck={() => setCheckModalOpen(true)}
-            onOpenPrune={() => setPruneModalOpen(true)}
-            onInitOffsite={() => setOffsiteInitModalOpen(true)}
+            onOpenCheck={() => { setActionError(null); setCheckModalOpen(true); }}
+            onOpenPrune={openPruneModal}
+            onInitOffsite={() => { setActionError(null); setOffsiteInitModalOpen(true); }}
             onSyncOffsite={() => offsiteSyncMutation.mutate()}
             onCheckOffsite={() => offsiteCheckMutation.mutate()}
           />
@@ -396,18 +412,20 @@ export function BackupsPage() {
         onCreate={openCreateSchedule}
         onToggle={(s) => toggleSchedMutation.mutate(s)}
         onEdit={openEditSchedule}
-        onDelete={(s) => setDeleteSchedTarget(s)}
+        onDelete={(s) => { setActionError(null); setDeleteSchedTarget(s); }}
       />
 
       <BackupOpsModals
+        error={actionError}
         initModalOpen={initModalOpen} onCloseInit={() => setInitModalOpen(false)} onConfirmInit={() => initMutation.mutate()} initPending={initMutation.isPending}
         offsiteInitModalOpen={offsiteInitModalOpen} onCloseOffsiteInit={() => setOffsiteInitModalOpen(false)} onConfirmOffsiteInit={() => offsiteInitMutation.mutate()} offsiteInitPending={offsiteInitMutation.isPending}
         checkModalOpen={checkModalOpen} onCloseCheck={() => setCheckModalOpen(false)} checkSubset={checkSubset} onCheckSubsetChange={setCheckSubset} checkReason={checkReason} onCheckReasonChange={setCheckReason} onConfirmCheck={() => checkMutation.mutate()} checkPending={checkMutation.isPending}
-        pruneModalOpen={pruneModalOpen} onClosePrune={() => setPruneModalOpen(false)} pruneKeepLast={pruneKeepLast} onPruneKeepLastChange={setPruneKeepLast} pruneKeepDaily={pruneKeepDaily} onPruneKeepDailyChange={setPruneKeepDaily} pruneKeepWeekly={pruneKeepWeekly} onPruneKeepWeeklyChange={setPruneKeepWeekly} pruneKeepMonthly={pruneKeepMonthly} onPruneKeepMonthlyChange={setPruneKeepMonthly} pruneTags={pruneTags} onPruneTagsChange={setPruneTags} pruneDryRun={pruneDryRun} onPruneDryRunChange={setPruneDryRun} pruneConfirm={pruneConfirm} onPruneConfirmChange={setPruneConfirm} pruneReason={pruneReason} onPruneReasonChange={setPruneReason} onConfirmPrune={() => pruneMutation.mutate()} prunePending={pruneMutation.isPending}
+        pruneModalOpen={pruneModalOpen} onClosePrune={() => { setPruneModalOpen(false); setPruneDryRun(true); setPruneConfirm(false); }} pruneKeepLast={pruneKeepLast} onPruneKeepLastChange={setPruneKeepLast} pruneKeepDaily={pruneKeepDaily} onPruneKeepDailyChange={setPruneKeepDaily} pruneKeepWeekly={pruneKeepWeekly} onPruneKeepWeeklyChange={setPruneKeepWeekly} pruneKeepMonthly={pruneKeepMonthly} onPruneKeepMonthlyChange={setPruneKeepMonthly} pruneTags={pruneTags} onPruneTagsChange={setPruneTags} pruneDryRun={pruneDryRun} onPruneDryRunChange={setPruneDryRun} pruneConfirm={pruneConfirm} onPruneConfirmChange={setPruneConfirm} pruneReason={pruneReason} onPruneReasonChange={setPruneReason} onConfirmPrune={() => pruneMutation.mutate()} prunePending={pruneMutation.isPending}
         restoreTarget={restoreTarget} onCloseRestore={() => setRestoreTarget(null)} restoreMode={restoreMode} confirmBackupId={confirmBackupId} onConfirmBackupIdChange={setConfirmBackupId} confirmAppId={confirmAppId} onConfirmAppIdChange={setConfirmAppId} confirmOverwrite={confirmOverwrite} onConfirmOverwriteChange={setConfirmOverwrite} stopAppFirst={stopAppFirst} onStopAppFirstChange={setStopAppFirst} skipSafetyBackup={skipSafetyBackup} onSkipSafetyBackupChange={setSkipSafetyBackup} restoreReason={restoreReason} onRestoreReasonChange={setRestoreReason} liveConfirmValid={liveConfirmValid} onConfirmRestore={() => restoreMutation.mutate()} restorePending={restoreMutation.isPending}
       />
 
       <ScheduleModals
+        error={actionError}
         schedModalOpen={schedModalOpen} onCloseSched={() => setSchedModalOpen(false)} editingSched={editingSched} schedName={schedName} onSchedNameChange={setSchedName} schedEnabled={schedEnabled} onSchedEnabledChange={setSchedEnabled} schedLayer={schedLayer} onSchedLayerChange={setSchedLayer} schedAppId={schedAppId} onSchedAppIdChange={setSchedAppId} schedKind={schedKind} onSchedKindChange={setSchedKind} schedIntervalHours={schedIntervalHours} onSchedIntervalHoursChange={setSchedIntervalHours} schedTimeUtc={schedTimeUtc} onSchedTimeUtcChange={setSchedTimeUtc} schedDayOfWeek={schedDayOfWeek} onSchedDayOfWeekChange={setSchedDayOfWeek} schedKeepLast={schedKeepLast} onSchedKeepLastChange={setSchedKeepLast} schedKeepDaily={schedKeepDaily} onSchedKeepDailyChange={setSchedKeepDaily} schedKeepWeekly={schedKeepWeekly} onSchedKeepWeeklyChange={setSchedKeepWeekly} schedKeepMonthly={schedKeepMonthly} onSchedKeepMonthlyChange={setSchedKeepMonthly} schedAutoPrune={schedAutoPrune} onSchedAutoPruneChange={setSchedAutoPrune} onSaveSched={() => saveSchedMutation.mutate()} savePending={saveSchedMutation.isPending}
         deleteSchedTarget={deleteSchedTarget} onCloseDelete={() => setDeleteSchedTarget(null)} onConfirmDelete={(id) => deleteSchedMutation.mutate(id)} deletePending={deleteSchedMutation.isPending}
       />

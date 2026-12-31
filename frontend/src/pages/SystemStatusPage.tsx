@@ -260,10 +260,10 @@ export function SystemStatusPage() {
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-hairline bg-surface">
                       <tr>
-                        <th className="ui-th">Mount</th>
-                        <th className="ui-th">Used</th>
-                        <th className="ui-th">Available</th>
-                        <th className="ui-th text-right">Usage</th>
+                        <th scope="col" className="ui-th">Mount</th>
+                        <th scope="col" className="ui-th">Used</th>
+                        <th scope="col" className="ui-th">Available</th>
+                        <th scope="col" className="ui-th text-right">Usage</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-hairline font-mono text-[11px]">

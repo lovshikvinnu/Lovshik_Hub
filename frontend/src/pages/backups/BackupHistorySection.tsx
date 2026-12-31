@@ -104,16 +104,16 @@ export function BackupHistorySection({
           <table className="w-full text-left text-xs [&_td]:px-3 [&_th]:px-3">
             <thead className="border-b border-hairline bg-surface">
               <tr>
-                <th className="ui-th">Created</th>
-                <th className="ui-th">Layer</th>
-                <th className="ui-th">App</th>
-                <th className="ui-th">Trigger</th>
-                <th className="ui-th">Status</th>
-                <th className="ui-th">Snapshot</th>
-                <th className="ui-th">Size / Files</th>
-                <th className="ui-th">Hook</th>
-                <th className="ui-th">Verified</th>
-                <th className="ui-th sticky right-0 bg-surface text-right">Actions</th>
+                <th scope="col" className="ui-th">Created</th>
+                <th scope="col" className="ui-th">Layer</th>
+                <th scope="col" className="ui-th">App</th>
+                <th scope="col" className="ui-th">Trigger</th>
+                <th scope="col" className="ui-th">Status</th>
+                <th scope="col" className="ui-th">Snapshot</th>
+                <th scope="col" className="ui-th">Size / Files</th>
+                <th scope="col" className="ui-th">Hook</th>
+                <th scope="col" className="ui-th">Verified</th>
+                <th scope="col" className="ui-th sticky right-0 bg-surface text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">

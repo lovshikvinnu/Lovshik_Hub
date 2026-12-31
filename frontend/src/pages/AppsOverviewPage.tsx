@@ -172,13 +172,13 @@ export function AppsOverviewPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-hairline bg-surface">
                 <tr>
-                  <th className="ui-th">Application</th>
-                  <th className="ui-th hidden md:table-cell">Source</th>
-                  <th className="ui-th">Desired</th>
-                  <th className="ui-th">Actual</th>
-                  <th className="ui-th">Ingress</th>
-                  <th className="ui-th hidden md:table-cell">Updated</th>
-                  <th className="ui-th text-right">Details</th>
+                  <th scope="col" className="ui-th">Application</th>
+                  <th scope="col" className="ui-th hidden md:table-cell">Source</th>
+                  <th scope="col" className="ui-th">Desired</th>
+                  <th scope="col" className="ui-th">Actual</th>
+                  <th scope="col" className="ui-th">Ingress</th>
+                  <th scope="col" className="ui-th hidden md:table-cell">Updated</th>
+                  <th scope="col" className="ui-th text-right">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">
