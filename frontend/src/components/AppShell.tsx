@@ -23,10 +23,10 @@ import { ThemeToggle } from "./ThemeToggle";
 
 const NAV_ITEMS = [
   { to: "/apps", label: "Apps", icon: Boxes },
-  { to: "/routes", label: "Routes", icon: Globe },
+  { to: "/routes", label: "Networking", icon: Globe },
   { to: "/backups", label: "Backups", icon: Archive },
   { to: "/system", label: "System", icon: Activity },
-  { to: "/audit-logs", label: "Audit Logs", icon: FileText },
+  { to: "/audit-logs", label: "Audit Trail", icon: FileText },
 ];
 
 const THEME_ORDER: ThemePreference[] = ["system", "light", "dark"];

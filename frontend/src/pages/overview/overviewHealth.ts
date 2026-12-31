@@ -78,7 +78,7 @@ export function getBackupFreshnessLabel(
     return {
       label: "Uninitialized",
       sub: `local repo not initialized${fallbackSuffix}`,
-      state: "warning",
+      state: "critical",
     };
   }
   if (options?.passwordCustodyOk === false) {
@@ -393,15 +393,16 @@ export function deriveInfrastructureComponents({
           };
 
   const usingFallback = Boolean(!backupsStatus && backupsError && backupFallback);
-  const backupProv: DataProvenance = !backupsStatus && !backupFallback
-    ? backupsLoading
-      ? "loading"
-      : "unavailable"
-    : usingFallback
-      ? "fallback"
-      : backupsError
-        ? "cached"
-        : "live";
+  const backupsStillLoading = Boolean(!backupsStatus && backupsLoading);
+  const backupProv: DataProvenance = backupsStillLoading
+    ? "loading"
+    : !backupsStatus && !backupFallback
+      ? "unavailable"
+      : usingFallback
+        ? "fallback"
+        : backupsError
+          ? "cached"
+          : "live";
   const backupProvLabel =
     backupProv === "loading"
       ? "Loading"
@@ -413,86 +414,137 @@ export function deriveInfrastructureComponents({
             ? "Cached"
             : "Live";
 
-  const backupRepoComponent: InfrastructureComponent = !backupsStatus && !backupFallback
+  const backupRepoComponent: InfrastructureComponent = backupsStillLoading
     ? {
         id: "backup-repo",
         name: "Backup Repository",
         role: "Local Restic primary",
         critical: true,
-        statusLabel: backupsLoading ? "Checking" : "Unavailable",
-        tone: backupsLoading ? "neutral" : "unknown",
-        summary: backupsLoading ? "Checking repository status…" : "Backup status endpoint unreachable.",
-        provenance: backupProv,
-        provenanceLabel: backupProvLabel,
+        statusLabel: "Checking",
+        tone: "unknown",
+        summary: backupFallback
+          ? "Waiting for repository status (system summary loaded; init/custody unverified)."
+          : "Checking repository status…",
+        provenance: "loading",
+        provenanceLabel: "Loading",
         linkTo: "/backups",
         linkLabel: "Open Backups",
-        details: [{ label: "Data Source", value: "GET /api/v1/backups/status", mono: true }],
+        details: [
+          { label: "Data Source", value: "GET /api/v1/backups/status", mono: true },
+          ...(backupFallback
+            ? [
+                { label: "System Summary Last Succeeded", value: formatTimestamp(backupFallback.last_succeeded_at), mono: true },
+                { label: "System Summary Failed (24h)", value: String(backupFallback.failed_24h), mono: true },
+              ]
+            : []),
+        ],
       }
-    : (() => {
-        const effectiveTone: HealthTone = backupFreshness
-          ? backupFreshness.state
-          : "unknown";
-        const lowDisk = Boolean(backupsStatus && !backupsStatus.free_bytes_ok);
-        const finalTone: HealthTone =
-          effectiveTone === "critical" || (backupsStatus && !backupsStatus.password_custody_ok)
-            ? "critical"
-            : effectiveTone === "warning" || effectiveTone === "unknown" || lowDisk
-              ? "warning"
-              : "healthy";
-        const statusLabel =
-          finalTone === "critical"
-            ? backupsStatus && !backupsStatus.password_custody_ok
-              ? "Custody Error"
-              : "Degraded"
-            : backupsStatus && !backupsStatus.repo_initialized
-              ? "Uninitialized"
-              : finalTone === "warning"
-                ? usingFallback
-                  ? "Fallback"
-                  : lowDisk
-                    ? "Low Disk"
-                    : "Attention"
-                : "Healthy";
-        const summary = backupFreshness
-          ? `${backupFreshness.label} · ${backupFreshness.sub}`
-          : "Repository status loaded.";
-        const details: ComponentDetailRow[] = [];
-        if (backupsStatus) {
-          details.push(
-            { label: "Backend", value: backupsStatus.backend, mono: true },
-            { label: "Restic Version", value: backupsStatus.restic_version ?? (backupsStatus.restic_available ? "available" : "missing"), mono: true },
-            { label: "Initialized", value: backupsStatus.repo_initialized ? "yes" : "no" },
-            { label: "Key Custody (0600)", value: backupsStatus.password_custody_ok ? "ok" : (backupsStatus.password_custody_error ?? "error") },
-            { label: "Free Space", value: formatBytes(backupsStatus.free_bytes), mono: true },
-            { label: "Scheduler", value: backupsStatus.scheduler_enabled ? "enabled" : "disabled" },
-            { label: "Last Succeeded", value: formatTimestamp(backupsStatus.last_succeeded_at), mono: true },
-            { label: "Last Verified", value: formatTimestamp(backupsStatus.last_verified_at), mono: true },
-            { label: "Failed (24h)", value: String(backupsStatus.failed_24h), mono: true },
-          );
-        } else if (backupFallback) {
-          details.push(
-            { label: "Source", value: "system.status.backups (fallback)" },
-            { label: "Last Succeeded", value: formatTimestamp(backupFallback.last_succeeded_at), mono: true },
-            { label: "Total Succeeded", value: String(backupFallback.total_succeeded), mono: true },
-            { label: "Failed (24h)", value: String(backupFallback.failed_24h), mono: true },
-            { label: "Scheduler", value: backupFallback.scheduler_enabled ? "enabled" : "disabled" },
-          );
-        }
-        return {
+    : !backupsStatus && !backupFallback
+      ? {
           id: "backup-repo",
           name: "Backup Repository",
           role: "Local Restic primary",
           critical: true,
-          statusLabel,
-          tone: finalTone,
-          summary,
+          statusLabel: "Unavailable",
+          tone: "unknown",
+          summary: "Backup status endpoint unreachable.",
           provenance: backupProv,
           provenanceLabel: backupProvLabel,
           linkTo: "/backups",
           linkLabel: "Open Backups",
-          details,
-        };
-      })();
+          details: [{ label: "Data Source", value: "GET /api/v1/backups/status", mono: true }],
+        }
+      : (() => {
+          const effectiveTone: HealthTone = backupFreshness
+            ? backupFreshness.state
+            : "unknown";
+          const resticMissing = Boolean(backupsStatus && !backupsStatus.restic_available);
+          const uninitialized = Boolean(backupsStatus && !backupsStatus.repo_initialized);
+          const custodyError = Boolean(backupsStatus && !backupsStatus.password_custody_ok);
+          const backupAgentOffline = Boolean(backupsStatus && !backupsStatus.agent_reachable);
+          const lowDisk = Boolean(backupsStatus && !backupsStatus.free_bytes_ok);
+          const backupIsCached = Boolean(backupsStatus && backupsError);
+
+          let finalTone: HealthTone;
+          if (effectiveTone === "critical" || custodyError || uninitialized || resticMissing) {
+            finalTone = "critical";
+          } else if (effectiveTone === "unknown" || backupAgentOffline) {
+            finalTone = "unknown";
+          } else if (effectiveTone === "warning" || lowDisk || backupIsCached || usingFallback) {
+            finalTone = "warning";
+          } else {
+            finalTone = "healthy";
+          }
+
+          const statusLabel =
+            finalTone === "critical"
+              ? custodyError
+                ? "Custody Error"
+                : resticMissing
+                  ? "Restic Missing"
+                  : uninitialized
+                    ? "Uninitialized"
+                    : "Degraded"
+              : finalTone === "unknown"
+                ? backupAgentOffline
+                  ? "Agent Offline"
+                  : "Unknown"
+                : finalTone === "warning"
+                  ? usingFallback
+                    ? "Fallback"
+                    : backupIsCached
+                      ? "Cached"
+                      : lowDisk
+                        ? "Low Disk"
+                        : "Attention"
+                  : "Healthy";
+          const summary = backupIsCached
+            ? `Cached snapshot (latest poll failed) · ${backupFreshness ? backupFreshness.label : "status loaded"}`
+            : resticMissing
+              ? "restic binary is unavailable on the execution agent."
+              : backupAgentOffline
+                ? "Execution agent unreachable for repository verification."
+                : backupFreshness
+                  ? `${backupFreshness.label} · ${backupFreshness.sub}`
+                  : "Repository status loaded.";
+          const details: ComponentDetailRow[] = [];
+          if (backupsStatus) {
+            details.push(
+              { label: "Backend", value: backupsStatus.backend, mono: true },
+              { label: "Restic Version", value: backupsStatus.restic_version ?? (backupsStatus.restic_available ? "available" : "missing"), mono: true },
+              { label: "Agent Reachable", value: backupsStatus.agent_reachable ? "true" : "false", mono: true },
+              { label: "Initialized", value: backupsStatus.repo_initialized ? "yes" : "no" },
+              { label: "Key Custody (0600)", value: backupsStatus.password_custody_ok ? "ok" : (backupsStatus.password_custody_error ?? "error") },
+              { label: "Free Space", value: formatBytes(backupsStatus.free_bytes), mono: true },
+              { label: "Scheduler", value: backupsStatus.scheduler_enabled ? "enabled" : "disabled" },
+              { label: "Last Succeeded", value: formatTimestamp(backupsStatus.last_succeeded_at), mono: true },
+              { label: "Last Verified", value: formatTimestamp(backupsStatus.last_verified_at), mono: true },
+              { label: "Failed (24h)", value: String(backupsStatus.failed_24h), mono: true },
+            );
+          } else if (backupFallback) {
+            details.push(
+              { label: "Source", value: "system.status.backups (fallback)" },
+              { label: "Last Succeeded", value: formatTimestamp(backupFallback.last_succeeded_at), mono: true },
+              { label: "Total Succeeded", value: String(backupFallback.total_succeeded), mono: true },
+              { label: "Failed (24h)", value: String(backupFallback.failed_24h), mono: true },
+              { label: "Scheduler", value: backupFallback.scheduler_enabled ? "enabled" : "disabled" },
+            );
+          }
+          return {
+            id: "backup-repo",
+            name: "Backup Repository",
+            role: "Local Restic primary",
+            critical: true,
+            statusLabel,
+            tone: finalTone,
+            summary,
+            provenance: backupProv,
+            provenanceLabel: backupProvLabel,
+            linkTo: "/backups",
+            linkLabel: "Open Backups",
+            details,
+          };
+        })();
 
   const components: InfrastructureComponent[] = [
     agentComponent,

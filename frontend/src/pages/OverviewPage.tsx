@@ -84,17 +84,19 @@ export function OverviewPage() {
   }, [apps]);
 
   const usingBackupFallback = Boolean(backupsQuery.error != null && !backupsQuery.data && status?.backups);
+  const backupsStillLoading = !backupsQuery.data && backupsQuery.isLoading;
   const backupSummary = backupsQuery.data ?? status?.backups ?? null;
-  const backupFreshness = backupSummary
-    ? getBackupFreshnessLabel(backupSummary.last_succeeded_at, backupSummary.failed_24h, {
-        repoInitialized: backupsQuery.data?.repo_initialized,
-        passwordCustodyOk: backupsQuery.data?.password_custody_ok,
-        agentReachable: backupsQuery.data?.agent_reachable ?? status?.agent_reachable,
-        fromFallback: usingBackupFallback,
-      })
-    : null;
+  const backupFreshness =
+    !backupsStillLoading && backupSummary
+      ? getBackupFreshnessLabel(backupSummary.last_succeeded_at, backupSummary.failed_24h, {
+          repoInitialized: backupsQuery.data?.repo_initialized,
+          passwordCustodyOk: backupsQuery.data?.password_custody_ok,
+          agentReachable: backupsQuery.data?.agent_reachable ?? status?.agent_reachable,
+          fromFallback: usingBackupFallback,
+        })
+      : null;
   const backupCellLoading =
-    !backupSummary && (backupsQuery.isLoading || statusQuery.isLoading);
+    backupsStillLoading || (!backupSummary && statusQuery.isLoading);
   const statusIsStale = Boolean(status && statusQuery.error != null);
 
   const warnings = status?.warnings ?? [];
@@ -385,20 +387,30 @@ export function OverviewPage() {
                 ) : backupsQuery.data ? (
                   <div
                     className={`mt-1.5 font-mono text-base font-semibold leading-6 tracking-[-0.01em] ${
-                      !backupsQuery.data.password_custody_ok
+                      !backupsQuery.data.password_custody_ok ||
+                      !backupsQuery.data.restic_available ||
+                      !backupsQuery.data.repo_initialized
                         ? "text-[var(--status-critical-text)]"
-                        : !backupsQuery.data.repo_initialized || !backupsQuery.data.free_bytes_ok
+                        : !backupsQuery.data.free_bytes_ok ||
+                            !backupsQuery.data.agent_reachable ||
+                            backupsQuery.error != null
                           ? "text-[var(--status-warning-text)]"
                           : "text-ink"
                     }`}
                   >
                     {!backupsQuery.data.password_custody_ok
                       ? "Custody error"
-                      : !backupsQuery.data.repo_initialized
-                        ? "Uninitialized"
-                        : !backupsQuery.data.free_bytes_ok
-                          ? "Low disk"
-                          : "Healthy"}
+                      : !backupsQuery.data.restic_available
+                        ? "Restic missing"
+                        : !backupsQuery.data.repo_initialized
+                          ? "Uninitialized"
+                          : !backupsQuery.data.agent_reachable
+                            ? "Agent offline"
+                            : !backupsQuery.data.free_bytes_ok
+                              ? "Low disk"
+                              : backupsQuery.error != null
+                                ? "Cached"
+                                : "Healthy"}
                   </div>
                 ) : (
                   <div className="mt-1.5 font-mono text-base font-semibold leading-6 text-ink-muted">

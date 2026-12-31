@@ -390,9 +390,11 @@ describe("Lovshik Hub frontend M3-T3", () => {
     expect(sidebar).toHaveAttribute("data-collapsed", "true");
     const expandBtn = screen.getByRole("button", { name: "Expand sidebar" });
     expect(expandBtn).toHaveAttribute("aria-expanded", "false");
-    // Navigation remains accessible by aria-label when collapsed.
-    expect(screen.getByRole("link", { name: "Apps" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "System" })).toBeInTheDocument();
+    // Navigation remains accessible by approved D4 labels and keeps original route URLs.
+    expect(screen.getByRole("link", { name: "Apps" })).toHaveAttribute("href", "/apps");
+    expect(screen.getByRole("link", { name: "Networking" })).toHaveAttribute("href", "/routes");
+    expect(screen.getByRole("link", { name: "Audit Trail" })).toHaveAttribute("href", "/audit-logs");
+    expect(screen.getByRole("link", { name: "System" })).toHaveAttribute("href", "/system");
 
     // Collapsed theme cycle button strictly uses hub_theme.
     const cycleBtn = screen.getByRole("button", { name: /Cycle theme/i });

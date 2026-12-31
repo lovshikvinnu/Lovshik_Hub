@@ -247,9 +247,12 @@ describe("P3 OverviewPage (D2)", () => {
       last_succeeded_at: "not-a-date",
     });
     const { unmount } = renderOverview();
-    const unknownEl = await screen.findByText("Unknown");
-    expect(unknownEl).toHaveClass("text-[var(--status-warning-text)]");
-    expect(screen.getByText("invalid timestamp")).toBeInTheDocument();
+    expect(await screen.findByText("invalid timestamp")).toBeInTheDocument();
+    const unknownEls = screen.getAllByText("Unknown");
+    expect(unknownEls.length).toBeGreaterThanOrEqual(2);
+    for (const el of unknownEls) {
+      expect(el).toHaveClass("text-[var(--status-warning-text)]");
+    }
     unmount();
 
     // 2. Backups API failure falling back to system.backups explicitly notes fallback provenance.
@@ -271,17 +274,24 @@ describe("P3 OverviewPage (D2)", () => {
     expect(await screen.findByText("backups API failed · via system status")).toBeInTheDocument();
     unmount2();
 
-    // 3. Uninitialized repo never shows healthy "within 48h window" even if timestamp is recent.
+    // 3. Uninitialized repo is critical -> Degraded (never Operational or soft Attention).
+    vi.mocked(observabilityApi.getSystemStatus).mockResolvedValueOnce({
+      ...HEALTHY_SYS,
+      warnings: [],
+    });
     vi.mocked(backupsApi.getStatus).mockResolvedValueOnce({
       ...BACKUP_STATUS,
       repo_initialized: false,
     });
     const { unmount: unmount3 } = renderOverview();
     expect((await screen.findAllByText("Uninitialized")).length).toBeGreaterThanOrEqual(1);
+    expect((await screen.findAllByText("Degraded")).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("within 48h window")).not.toBeInTheDocument();
+    expect(screen.queryByText("Operational")).not.toBeInTheDocument();
+    expect(screen.queryByText("Attention")).not.toBeInTheDocument();
     unmount3();
 
-    // 4. Slow backups API with system-status lacking backups stays in loading state (no flash).
+    // 4. Slow backups API with system-status lacking backups stays in loading/Unknown state (no flash).
     vi.mocked(observabilityApi.getSystemStatus).mockResolvedValueOnce({
       ...HEALTHY_SYS,
       backups: null,
@@ -290,6 +300,101 @@ describe("P3 OverviewPage (D2)", () => {
     renderOverview();
     expect(await screen.findByText("checking status")).toBeInTheDocument();
     expect(screen.queryByText("no snapshot data")).not.toBeInTheDocument();
+  });
+
+  it("never reports Operational across loading, cached, missing restic, offline backup agent, or invalid timestamp", async () => {
+    // 1. system.backups present while backups/status is still loading -> Unknown (never Operational).
+    vi.mocked(observabilityApi.getSystemStatus).mockResolvedValueOnce({
+      ...HEALTHY_SYS,
+      warnings: [],
+      backups: {
+        last_succeeded_at: new Date(Date.now() - 3600 * 1000).toISOString(),
+        last_layer1_succeeded_at: null,
+        last_layer2_succeeded_at: null,
+        last_failed_at: null,
+        last_verified_at: null,
+        total_succeeded: 2,
+        failed_24h: 0,
+        scheduler_enabled: true,
+      },
+    });
+    vi.mocked(backupsApi.getStatus).mockImplementationOnce(() => new Promise(() => {}));
+    const { unmount } = renderOverview();
+    expect((await screen.findAllByText("Unknown")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Operational")).not.toBeInTheDocument();
+    expect(screen.queryByText("within 48h window")).not.toBeInTheDocument();
+    unmount();
+
+    // 2. restic binary missing -> Degraded.
+    vi.mocked(observabilityApi.getSystemStatus).mockResolvedValueOnce({
+      ...HEALTHY_SYS,
+      warnings: [],
+    });
+    vi.mocked(backupsApi.getStatus).mockResolvedValueOnce({
+      ...BACKUP_STATUS,
+      restic_available: false,
+    });
+    const { unmount: unmount2 } = renderOverview();
+    expect((await screen.findAllByText("Degraded")).length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText("Restic Missing")).toBeInTheDocument();
+    expect(screen.queryByText("Operational")).not.toBeInTheDocument();
+    unmount2();
+
+    // 3. backups/status reports agent_reachable: false while system-status is online -> Unknown.
+    vi.mocked(observabilityApi.getSystemStatus).mockResolvedValueOnce({
+      ...HEALTHY_SYS,
+      warnings: [],
+    });
+    vi.mocked(backupsApi.getStatus).mockResolvedValueOnce({
+      ...BACKUP_STATUS,
+      agent_reachable: false,
+    });
+    const { unmount: unmount3 } = renderOverview();
+    expect((await screen.findAllByText("Unknown")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Operational")).not.toBeInTheDocument();
+    unmount3();
+
+    // 4. Invalid backup timestamp -> Unknown (not Attention, never Operational).
+    vi.mocked(observabilityApi.getSystemStatus).mockResolvedValueOnce({
+      ...HEALTHY_SYS,
+      warnings: [],
+    });
+    vi.mocked(backupsApi.getStatus).mockResolvedValueOnce({
+      ...BACKUP_STATUS,
+      last_succeeded_at: "not-a-date",
+    });
+    const { unmount: unmount4 } = renderOverview();
+    expect((await screen.findAllByText("Unknown")).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText("Attention")).not.toBeInTheDocument();
+    expect(screen.queryByText("Operational")).not.toBeInTheDocument();
+    unmount4();
+
+    // 5. Cached backup status after failed refetch -> Attention (never Operational).
+    vi.mocked(observabilityApi.getSystemStatus).mockResolvedValue({
+      ...HEALTHY_SYS,
+      warnings: [],
+    });
+    vi.mocked(backupsApi.getStatus).mockResolvedValueOnce(BACKUP_STATUS);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/system" element={<div>System page</div>} />
+            <Route path="/backups" element={<div>Backups page</div>} />
+            <Route path="/apps" element={<div>Apps page</div>} />
+            <Route path="/audit-logs" element={<div>Audit page</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect((await screen.findAllByText("Operational")).length).toBeGreaterThanOrEqual(1);
+
+    vi.mocked(backupsApi.getStatus).mockRejectedValueOnce(new Error("backups poll failed"));
+    await qc.invalidateQueries({ queryKey: ["backups-status"] });
+    expect((await screen.findAllByText("Attention")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Operational")).not.toBeInTheDocument();
   });
 
   it("renders compact empty Applications state with exact copy when no apps exist", async () => {
